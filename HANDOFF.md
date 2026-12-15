@@ -60,6 +60,9 @@
   - 兼容层：`src/compat/{resloc,identifier}`（ResourceLocation→Identifier 改名在 1.21.11）、`src/net/{play,bound}`（26.1+ 网络 API 改名）、`src/hud/{gui,hud}`（26.2+ 动作栏消息在 Gui#hud）
 - [x] 无插件对照组、Velocity 4.4.0 上重跑 e2e、idle 场景
 - [ ] 真实客户端手测 Fabric MOD（PC + FCL）
+  - 进行中（2026-12-16）：用户本机 VC（Velocity 4.2.1-SNAPSHOT-31，127.0.0.1:25565，后端 Folia shiroha 26.3 在 25566/25567）已装插件，测试配置 `plugins/connhold/config.properties` 的 probe 指向 127.0.0.1:25674（**正式环境要改回 baidu/腾讯云**）
+  - 定时断流代理 `test/chaos/chaos.js`：玩家连 127.0.0.1:25600，只影响经过代理的连接，单次最长 120s 必定恢复
+  - 客户端 MOD 放在 `E:\Minecraft - 服务端\ConnHold-测试\connhold-0.1.0+mc26.3.jar`（需 Fabric Loader + Fabric API 0.169.4+26.3）
 - [x] Fabric MOD 骨架（Mojang 映射）
 - [x] Fabric：超时替换 / 自诊断 / actionbar / 握手
 - [x] 多版本构建（1.21–26.4）
