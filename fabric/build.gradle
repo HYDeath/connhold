@@ -1,0 +1,81 @@
+plugins {
+	// 同一个 Loom 构件提供两个插件 id：
+	//  - fabric-loom-remap：1.21.x（混淆版本，需要 mappings）
+	//  - fabric-loom：26.x（官方已去混淆，无需 remap）
+	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}" apply false
+	id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
+}
+
+def collectDir = layout.buildDirectory.dir('libs')
+
+subprojects { p ->
+	def remap = p.property('loom_remap').toString().toBoolean()
+	def javaVer = p.property('java_version').toString().toInteger()
+	def mcVer = p.property('minecraft_version').toString()
+
+	apply plugin: remap ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+
+	group = rootProject.property('maven_group')
+	version = "${rootProject.property('mod_version')}+mc${mcVer}"
+	base { archivesName = rootProject.property('archives_base_name').toString() }
+
+	sourceSets {
+		main {
+			java {
+				// src/compat/<name>/java：按版本选择的小型兼容层（如 ResourceLocation → Identifier 改名）
+				srcDirs = [rootProject.file('src/main/java'), rootProject.file("src/compat/${p.property('id_compat')}/java"), p.file('src/main/java')]
+			}
+			resources {
+				srcDirs = [rootProject.file('src/main/resources'), p.file('src/main/resources')]
+			}
+		}
+	}
+
+	dependencies {
+		minecraft "com.mojang:minecraft:${mcVer}"
+		if (remap) {
+			mappings p.loom.officialMojangMappings()
+			modImplementation "net.fabricmc:fabric-loader:${rootProject.property('loader_version')}"
+			modImplementation "net.fabricmc.fabric-api:fabric-api:${p.property('fabric_api_version')}"
+		} else {
+			implementation "net.fabricmc:fabric-loader:${rootProject.property('loader_version')}"
+			implementation "net.fabricmc.fabric-api:fabric-api:${p.property('fabric_api_version')}"
+		}
+	}
+
+	processResources {
+		def props = [
+			version: p.version.toString(),
+			mc_dep : p.property('mc_dep').toString(),
+			java_version: javaVer.toString()
+		]
+		inputs.properties(props)
+		filesMatching('fabric.mod.json') {
+			expand(props)
+		}
+	}
+
+	tasks.withType(JavaCompile).configureEach {
+		options.encoding = 'UTF-8'
+		options.release = javaVer
+	}
+
+	java {
+		sourceCompatibility = JavaVersion.toVersion(javaVer)
+		targetCompatibility = JavaVersion.toVersion(javaVer)
+	}
+
+	jar {
+		from(rootProject.file('../LICENSE')) {
+			rename { "${it}_connhold" }
+		}
+	}
+
+	// 把各版本最终产物收集到 fabric/build/libs，便于发布
+	def finalJar = remap ? tasks.named('remapJar') : tasks.named('jar')
+	def copyTask = tasks.register('collectJar', Copy) {
+		from(finalJar)
+		into(collectDir)
+	}
+	tasks.named('build') { finalizedBy(copyTask) }
+}

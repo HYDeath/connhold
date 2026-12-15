@@ -1,0 +1,21 @@
+pluginManagement {
+	repositories {
+		maven {
+			name = 'Fabric'
+			url = 'https://maven.fabricmc.net/'
+		}
+		mavenCentral()
+		gradlePluginPortal()
+	}
+}
+
+rootProject.name = 'connhold-fabric'
+
+// 每个 MC 版本一个子工程，共享 fabric/src 下的同一套源码。
+// 版本差异（极少）放在 versions/<mc>/src/main/java 里覆盖。
+// 版本列表见 gradle.properties 的 mc_versions。
+def mcVersions = providers.gradleProperty('mc_versions').get().split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+mcVersions.each { v ->
+	include(":${v}")
+	project(":${v}").projectDir = file("versions/${v}")
+}

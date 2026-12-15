@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "connhold",
+  "version": "${version}",
+  "name": "ConnHold",
+  "description": "Keeps you connected through short server-side network fluctuations (needs the ConnHold Velocity plugin on the server; without it the mod does nothing and vanilla behaviour is unchanged). Network disclosure: only after the server confirms ConnHold support AND no data has been received for 5+ seconds, the mod opens a plain TCP connection (no data sent, closed immediately, 2s timeout) to www.baidu.com:443 and cloud.tencent.com:443 to tell whether your own internet is down; if both fail you are disconnected like vanilla after 30s. Nothing is uploaded or collected. Change the targets or turn this off with \"probeEnabled\": false in config/connhold.json. | 服务器侧网络波动时保持连接（需服务端安装 ConnHold Velocity 插件，否则不做任何事、与原版一致）。联网说明：仅在服务端确认支持且静默 ≥5 秒时，对 www.baidu.com:443、cloud.tencent.com:443 做一次 TCP 连接测试（不发送数据、立即关闭、超时 2 秒），用于判断是否是本地断网；不上传任何数据。可在 config/connhold.json 中修改目标或设 \"probeEnabled\": false 关闭。",
+  "authors": ["HYDeath"],
+  "contact": {},
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["io.github.hydeath.connhold.ConnHoldClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "${mc_dep}",
+    "java": ">=${java_version}",
+    "fabric-api": "*"
+  }
+}
