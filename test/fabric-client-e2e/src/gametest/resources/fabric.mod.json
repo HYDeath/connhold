@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "connhold-client-e2e",
+  "version": "0.1.0",
+  "name": "ConnHold Client E2E Test",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": [
+      "io.github.hydeath.connhold.e2e.ConnHoldClientE2ETest"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

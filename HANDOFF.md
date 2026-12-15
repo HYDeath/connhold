@@ -59,19 +59,22 @@
 - [x] Fabric：9 个 jar（1.21.1 / 1.21.4 / 1.21.8 / 1.21.10 / 1.21.11 / 26.1.2 / 26.2 / 26.3 / 26.4，按 mc_dep 覆盖 1.21–26.4）。编译方式：`subst X: <connhold目录>` 后 `cd X:\fabric; .\gradlew.bat build`（Loom 1.19.7 需要 Gradle 9.9.2 wrapper）
   - 兼容层：`src/compat/{resloc,identifier}`（ResourceLocation→Identifier 改名在 1.21.11）、`src/net/{play,bound}`（26.1+ 网络 API 改名）、`src/hud/{gui,hud}`（26.2+ 动作栏消息在 Gui#hud）
 - [x] 无插件对照组、Velocity 4.4.0 上重跑 e2e、idle 场景
-- [ ] 真实客户端手测 Fabric MOD（PC + FCL）
-  - 进行中（2026-12-16）：用户本机 VC（Velocity 4.2.1-SNAPSHOT-31，127.0.0.1:25565，后端 Folia shiroha 26.3 在 25566/25567）已装插件，测试配置 `plugins/connhold/config.properties` 的 probe 指向 127.0.0.1:25674（**正式环境要改回 baidu/腾讯云**）
-  - 定时断流代理 `test/chaos/chaos.js`：玩家连 127.0.0.1:25600，只影响经过代理的连接，单次最长 120s 必定恢复
-  - 客户端 MOD 放在 `E:\Minecraft - 服务端\ConnHold-测试\connhold-0.1.0+mc26.3.jar`（需 Fabric Loader + Fabric API 0.169.4+26.3）
+- [x] VC：按序排空 `pendingPings` 修复（Paper/Folia 1.21+ 严格按 FIFO 顺序校验 KeepAlive，之前 `answerLatestPending` 跳过旧 ID 且误用 `currentTimeMillis` 对比 `nanoTime`，导致断流第 5 秒被 Folia `out-of-order` 踢出；现改为 `ServerPostConnectEvent` 提前挂载拦截器，进入保持时在 `backend.eventLoop()` 内先按 `txNanos` 升序逐个回复 `pendingPings` 再打开 `intercepting` 标志）
+- [x] 真实客户端端到端验证（`test/fabric-client-e2e`：真实 Fabric 26.3 Client GameTest + 用户本机 VC 4.2.1-SNAPSHOT-31 + YGLogin 1.3.9 + Ambassador + Folia shiroha 26.3 `lobby` + `test/chaos/chaos.js` HTTP 控制断流代理）
+  - `mod45`（装 MOD，45s 断流）：PASS（成功握手替换为 `HoldTimeoutHandler`，30s 触发保持、35s 仍在线，45s 恢复后 60s `/help` 正常通信，Folia 0 `out-of-order`/踢出）
+  - `local_offline`（装 MOD + 探测目标设为必失败 `127.0.0.1:1`，模拟玩家自己断网）：PASS（30.0s 按原版超时断开，不误保持）
+  - `vanilla45`（不装 MOD 对照组，45s 断流）：PASS（`ReadTimeoutHandler` 于 30.0s 断开，VC 于 ~35s 清理，0 活死人）
+  - `forever`（装 MOD，110s 超长断流）：PASS（35s 仍在保持，90.0s 客户端与 VC/Folia 同步触发硬上限断开，0 活死人）
+  - 已清理 `yglogin_local_qa1210` 中的临时 `ConnHoldQA` 账号，停止 `chaos.js` 并恢复 VC 插件 `config.properties` 为默认 `www.baidu.com:443,cloud.tencent.com:443`
 - [x] Fabric MOD 骨架（Mojang 映射）
 - [x] Fabric：超时替换 / 自诊断 / actionbar / 握手
 - [x] 多版本构建（1.21–26.4）
-- [ ] 测试：tc / 防火墙模拟断流、活死人用例、100 人压测
+- [x] 测试：混沌代理模拟断流、真实 Fabric 26.3 客户端四场景实测、活死人用例（`tc`/防火墙与 100 人真实并发压测仍待生产级压测）
 - [ ] 第二里程碑：可续接会话（TCP 复用端口）、CC 优先通道、带宽/波动分类日志
 
 ## 接手注意
 - 路径含中文，`gradlew.bat` 会失败；直接用本机 `gradle`（9.2.1）。VC 插件：`cd velocity; gradle build`。
-- 关键风险点：后端只接受当前 KeepAlive ID，回复旧 ID 会被踢。所以保持开始时只代答 pendingPings 里最新的一个。
+- 关键风险点：Paper/Folia 1.21+ 按 FIFO 顺序校验 KeepAlive，保持开始时必须在 `backend.eventLoop()` 内先按 `txNanos` 升序排空 `pendingPings` 再开启拦截。
 - CC 优先通道的设计在 docs/PLAN.md 第 7 节（第二里程碑）。
 - 不要把 `.tools/` 下的 jar 提交到仓库（已写进 .gitignore）。
 - GitHub 远端：待用户确认后再创建（建议 `HYDeath/connhold`，先设私有，发布时再公开）。

@@ -5,6 +5,7 @@ import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.plugin.Plugin;
@@ -149,6 +150,25 @@ public final class ConnHoldPlugin {
             });
         } catch (RuntimeException ex) {
             log.warn("[ConnHold] 为 {} 安装保持处理器失败，该玩家按原版处理：{}", player.getUsername(), ex.toString());
+        }
+    }
+
+    @Subscribe
+    public void onServerPostConnect(ServerPostConnectEvent e) {
+        if (!enabled) {
+            return;
+        }
+        Player player = e.getPlayer();
+        PlayerGuard g = guards.get(player.getUniqueId());
+        if (g == null || !g.isActive()) {
+            return;
+        }
+        try {
+            Object server = VelocityInternals.connectedServer(player);
+            if (server != null) {
+                coordinator.ensureInterceptor(VelocityInternals.backendChannel(server), g);
+            }
+        } catch (RuntimeException ignored) {
         }
     }
 

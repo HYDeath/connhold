@@ -5,14 +5,19 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import io.netty.channel.Channel;
 import org.slf4j.Logger;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** 协调保持开始 / 结束时对后端连接的处理，以及内存预算。 */
 final class HoldCoordinator {
 
     static final String INTERCEPTOR = "connhold-keepalive";
+    private static final long MAX_PENDING_AGE_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     private final ProxyServer proxy;
     private final Config cfg;
@@ -52,13 +57,19 @@ final class HoldCoordinator {
                 return;
             }
             Channel backend = VelocityInternals.backendChannel(server);
-            if (backend == null) {
+            if (backend == null || !backend.isActive()) {
                 return;
             }
-            ensureInterceptor(backend, g);
             ClassLoader loader = p.get().getClass().getClassLoader();
             backend.eventLoop().execute(() -> {
-                answerLatestPending(server, backend, loader);
+                if (!g.isHolding() || !g.isActive() || !backend.isActive()) {
+                    return;
+                }
+                BackendKeepAliveInterceptor interceptor = ensureInterceptor(backend, g);
+                answerPendingInOrder(server, backend, loader);
+                if (interceptor != null) {
+                    interceptor.setIntercepting(true);
+                }
                 // Velocity 可能已因客户端不可写而暂停读取后端，这里恢复读取以便代答 KeepAlive
                 backend.config().setAutoRead(true);
             });
@@ -70,46 +81,75 @@ final class HoldCoordinator {
     void holdEnded(PlayerGuard g, boolean recovered) {
         held.decrementAndGet();
         monitor.onHoldEnd(recovered);
+        Optional<Player> p = proxy.getPlayer(g.uuid);
+        if (p.isEmpty()) {
+            return;
+        }
+        try {
+            Object server = VelocityInternals.connectedServer(p.get());
+            if (server == null) {
+                return;
+            }
+            Channel backend = VelocityInternals.backendChannel(server);
+            if (backend == null || !backend.isActive()) {
+                return;
+            }
+            backend.eventLoop().execute(() -> {
+                BackendKeepAliveInterceptor interceptor =
+                        (BackendKeepAliveInterceptor) backend.pipeline().get(INTERCEPTOR);
+                if (interceptor != null) {
+                    interceptor.setIntercepting(false);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.debug("[ConnHold] 保持结束时关闭拦截器失败：{}", e.toString());
+        }
     }
 
     /**
-     * 只回复"最近一次、30 秒内"发出且尚未回复的 KeepAlive。
-     * 后端（原版逻辑）只接受当前挑战 ID，回复旧 ID 会直接把玩家踢掉，所以不能全量回复。
-     * 回复后从 Velocity 的待回复表移除，客户端之后补发的同 ID 回复会被 Velocity 丢弃，不会重复。
+     * 按发送时间从老到新（FIFO）依次回复并移除 30 秒内的待回复 KeepAlive。
+     * Paper / Folia 1.21+ 严格要求按发出顺序回复，跳过旧 ID 会立即触发 out-of-order 踢出；
+     * 从 pendingPings 移除后，恢复时客户端补发的旧回复会被 Velocity 自动丢弃，不会重复发送。
+     * 注：Velocity BackendPlaySessionHandler 写入 pendingPings 的时间戳是 System.nanoTime()。
      */
-    private void answerLatestPending(Object server, Channel backend, ClassLoader loader) {
+    private void answerPendingInOrder(Object server, Channel backend, ClassLoader loader) {
         Map<Long, Long> pending = VelocityInternals.pendingPings(server);
         if (pending == null || pending.isEmpty()) {
             return;
         }
-        long now = System.currentTimeMillis();
-        Long bestId = null;
-        long bestTime = Long.MIN_VALUE;
+        long nowNanos = System.nanoTime();
+        List<Map.Entry<Long, Long>> list = new ArrayList<>();
         for (Map.Entry<Long, Long> e : pending.entrySet()) {
-            long t = e.getValue() == null ? 0 : e.getValue();
-            if (t > bestTime) {
-                bestTime = t;
-                bestId = e.getKey();
+            if (e.getKey() != null && e.getValue() != null && nowNanos - e.getValue() <= MAX_PENDING_AGE_NANOS) {
+                list.add(e);
             }
         }
-        if (bestId == null || now - bestTime > 30_000L) {
+        if (list.isEmpty()) {
             return;
         }
-        if (pending.remove(bestId) != null) {
-            backend.writeAndFlush(VelocityInternals.newKeepAlive(loader, bestId));
+        list.sort(Comparator.comparingLong(Map.Entry::getValue));
+        boolean wrote = false;
+        for (Map.Entry<Long, Long> e : list) {
+            if (pending.remove(e.getKey()) != null) {
+                backend.write(VelocityInternals.newKeepAlive(loader, e.getKey()));
+                wrote = true;
+            }
+        }
+        if (wrote) {
+            backend.flush();
         }
     }
 
     /** 在后端连接上安装 KeepAlive 代答处理器（幂等）。 */
-    void ensureInterceptor(Channel backend, PlayerGuard g) {
+    BackendKeepAliveInterceptor ensureInterceptor(Channel backend, PlayerGuard g) {
         if (backend == null || !backend.isActive()) {
-            return;
+            return null;
         }
         var pipe = backend.pipeline();
         BackendKeepAliveInterceptor existing = (BackendKeepAliveInterceptor) pipe.get(INTERCEPTOR);
         if (existing != null) {
             if (existing.guard() == g) {
-                return;
+                return existing;
             }
             try {
                 pipe.remove(INTERCEPTOR);
@@ -118,12 +158,15 @@ final class HoldCoordinator {
             }
         }
         if (pipe.get(VelocityInternals.MINECRAFT_DECODER) == null) {
-            return;
+            return null;
         }
+        BackendKeepAliveInterceptor created = new BackendKeepAliveInterceptor(g);
         try {
-            pipe.addAfter(VelocityInternals.MINECRAFT_DECODER, INTERCEPTOR, new BackendKeepAliveInterceptor(g));
+            pipe.addAfter(VelocityInternals.MINECRAFT_DECODER, INTERCEPTOR, created);
+            return created;
         } catch (IllegalArgumentException ignored) {
             // 并发重复添加
+            return (BackendKeepAliveInterceptor) pipe.get(INTERCEPTOR);
         }
     }
 }
