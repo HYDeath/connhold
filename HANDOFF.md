@@ -45,11 +45,24 @@
 - [x] 仓库初始化（本地独立 git 仓库，已加入父仓库的 `.git/info/exclude`）
 - [x] 核对 Velocity 3.4 / 4.4 内部类名（两版一致：`read-timeout`、`minecraft-decoder`、KeepAlivePacket#getRandomId/setRandomId、ConnectedPlayer#getConnection/getConnectedServer、VelocityServerConnection#getConnection/getPendingPings；客户端不可写时 Velocity 会暂停读取后端）
 - [x] VC 插件 v0.1.0 代码：PlayerGuard（替换 read-timeout）、BackendKeepAliveInterceptor、HoldCoordinator（内存预算、只代答最近一次 30s 内的 KeepAlive）、NetworkMonitor（事件判定 + shouldHold）、EgressProbe、EventLog、握手；`gradle build` 通过
-- [ ] VC：在 Velocity 3.4.0 / 4.4.0 上实际加载冒烟测试
-- [ ] VC：真实断流测试（Fabric 后端 + 客户端 + 防火墙规则制造断流）
-- [ ] Fabric MOD 骨架（Mojang 映射，先做 1.21.11）
-- [ ] Fabric：超时替换 / 自诊断 / actionbar / 握手
-- [ ] 多版本构建（1.21–26.x）
+- [x] VC：在 Velocity 3.4.0 / 4.4.0 上实际加载冒烟测试（两版均加载成功）
+- [x] VC 修复：0 人在线时误触发事件（soloOutage 改为必须 1 人在线且静默；探测至少成功一次才算可用）
+- [x] e2e 测试环境 `test/e2e`（混沌代理 + mineflayer + Paper 1.21.4 + Velocity 3.4.0，端口 25675-25678；本机 25565 被占用）
+  - vanilla25（原版、断流 25s）：PASS 3/3
+  - mod60（MOD、断流 60s）：PASS 3/3，ack=015a0a
+  - forever（永久断流，活死人测试）：PASS。原版玩家静默 35s 时被 VC 清理，MOD 玩家 90s 时清理，事件在 120s 硬上限结束
+  - idle（90s 无断流）：PASS，插件不干预
+  - 对照组（无插件）：vanilla25 也 PASS（Paper/Velocity 默认 30s，25s 本地断流不会触发踢人）；mod60 FAIL 3/3（Velocity 30s 断开）→ 证明长断流保持依赖插件
+  - Velocity 4.4.0 + 插件：mod60 PASS 3/3
+  - 结论：未装 MOD 的玩家从插件获得的收益很小（上限仍是原版客户端 30s），真正的保护来自 MOD + 插件组合
+  - 注意：mineflayer 自带超时只认 keep_alive 包，比原版严格，e2e.js 已改为与原版一致的"任意字节重置"读超时
+- [x] Fabric：9 个 jar（1.21.1 / 1.21.4 / 1.21.8 / 1.21.10 / 1.21.11 / 26.1.2 / 26.2 / 26.3 / 26.4，按 mc_dep 覆盖 1.21–26.4）。编译方式：`subst X: <connhold目录>` 后 `cd X:\fabric; .\gradlew.bat build`（Loom 1.19.7 需要 Gradle 9.9.2 wrapper）
+  - 兼容层：`src/compat/{resloc,identifier}`（ResourceLocation→Identifier 改名在 1.21.11）、`src/net/{play,bound}`（26.1+ 网络 API 改名）、`src/hud/{gui,hud}`（26.2+ 动作栏消息在 Gui#hud）
+- [x] 无插件对照组、Velocity 4.4.0 上重跑 e2e、idle 场景
+- [ ] 真实客户端手测 Fabric MOD（PC + FCL）
+- [x] Fabric MOD 骨架（Mojang 映射）
+- [x] Fabric：超时替换 / 自诊断 / actionbar / 握手
+- [x] 多版本构建（1.21–26.4）
 - [ ] 测试：tc / 防火墙模拟断流、活死人用例、100 人压测
 - [ ] 第二里程碑：可续接会话（TCP 复用端口）、CC 优先通道、带宽/波动分类日志
 
