@@ -11,6 +11,7 @@
   "entrypoints": {
     "client": ["io.github.hydeath.connhold.ConnHoldClient"]
   },
+  "mixins": ["connhold.mixins.json"],
   "depends": {
     "fabricloader": ">=0.16.0",
     "minecraft": "${mc_dep}",

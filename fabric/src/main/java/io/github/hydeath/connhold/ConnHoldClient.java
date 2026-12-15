@@ -11,7 +11,6 @@ import io.netty.handler.timeout.ReadTimeoutHandler;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.Connection;
@@ -34,8 +33,7 @@ public final class ConnHoldClient implements ClientModInitializer {
 				.map(c -> c.getMetadata().getVersion().getFriendlyString())
 				.orElse("unknown");
 
-		PayloadTypeRegistry.playC2S().register(HelloPayload.TYPE, HelloPayload.CODEC);
-		PayloadTypeRegistry.playS2C().register(AckPayload.TYPE, AckPayload.CODEC);
+		io.github.hydeath.connhold.compat.NetCompat.registerPayloads();
 
 		ClientPlayNetworking.registerGlobalReceiver(AckPayload.TYPE, (payload, context) -> onAck(payload));
 
@@ -60,7 +58,7 @@ public final class ConnHoldClient implements ClientModInitializer {
 		if (connection.isMemoryConnection()) {
 			return; // 单人游戏 / 局域网内存连接没有超时 handler
 		}
-		Channel channel = connection.channel();
+		Channel channel = ((io.github.hydeath.connhold.mixin.ConnectionAccessor) connection).connhold$getChannel();
 		if (channel == null || !channel.isOpen()) {
 			return;
 		}
@@ -101,7 +99,7 @@ public final class ConnHoldClient implements ClientModInitializer {
 		if (connection == null || connection.isMemoryConnection()) {
 			return;
 		}
-		Channel channel = connection.channel();
+		Channel channel = ((io.github.hydeath.connhold.mixin.ConnectionAccessor) connection).connhold$getChannel();
 		if (channel == null || !channel.isOpen()) {
 			return;
 		}

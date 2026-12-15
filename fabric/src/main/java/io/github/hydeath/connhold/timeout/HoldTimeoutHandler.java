@@ -240,9 +240,7 @@ public final class HoldTimeoutHandler extends ChannelInboundHandlerAdapter {
 			return;
 		}
 		mc.execute(() -> {
-			if (mc.gui != null) {
-				mc.gui.setOverlayMessage(Component.literal(text), false);
-			}
+			io.github.hydeath.connhold.compat.HudCompat.showOverlay(mc, Component.literal(text));
 		});
 	}
 }

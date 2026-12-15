@@ -23,7 +23,7 @@ subprojects { p ->
 		main {
 			java {
 				// src/compat/<name>/java：按版本选择的小型兼容层（如 ResourceLocation → Identifier 改名）
-				srcDirs = [rootProject.file('src/main/java'), rootProject.file("src/compat/${p.property('id_compat')}/java"), p.file('src/main/java')]
+				srcDirs = [rootProject.file('src/main/java'), rootProject.file("src/compat/${p.property('id_compat')}/java"), rootProject.file("src/net/${p.property('net_compat')}/java"), rootProject.file("src/hud/${p.property('hud_compat')}/java"), p.file('src/main/java')]
 			}
 			resources {
 				srcDirs = [rootProject.file('src/main/resources'), p.file('src/main/resources')]
