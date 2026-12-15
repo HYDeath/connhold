@@ -48,7 +48,7 @@ final class NetworkMonitor {
         this.cfg = cfg;
         this.log = log;
         this.eventLog = eventLog;
-        this.lastProbeSuccessAt = System.currentTimeMillis();
+        this.lastProbeSuccessAt = 0L; // 探测成功过一次才视为可用
     }
 
     /** 每秒调用一次（monitor 线程）。 */
@@ -90,7 +90,7 @@ final class NetworkMonitor {
             boolean start;
             if (probeHealthy) {
                 boolean massSilent = online >= 2 && silent >= 2 && silent * 2 >= online;
-                boolean soloOutage = online <= 1 && failRounds >= 5;
+                boolean soloOutage = online == 1 && silent == 1 && failRounds >= 5;
                 start = failRounds >= 2 && (massSilent || soloOutage);
             } else {
                 start = online >= 3 && silent >= 3 && silent * 2 >= online;
