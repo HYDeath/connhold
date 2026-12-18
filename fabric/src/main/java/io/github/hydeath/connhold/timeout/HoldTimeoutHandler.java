@@ -2,6 +2,7 @@ package io.github.hydeath.connhold.timeout;
 
 import io.github.hydeath.connhold.ConnHoldClient;
 import io.github.hydeath.connhold.probe.NetworkProbe;
+import io.github.hydeath.connhold.transport.LoopbackBridge;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.timeout.ReadTimeoutException;
@@ -62,12 +63,43 @@ public final class HoldTimeoutHandler extends ChannelInboundHandlerAdapter {
 
 	private boolean holding;
 	private long holdStartedNanos;
+	private volatile LoopbackBridge bridge;
 
 	public HoldTimeoutHandler(int holdSeconds, int recoverSeconds, boolean probeEnabled, List<NetworkProbe.Target> targets) {
 		this.holdSeconds = clampHold(holdSeconds);
 		this.recoverSeconds = Math.max(0, recoverSeconds);
 		this.probeEnabled = probeEnabled;
 		this.targets = List.copyOf(targets);
+	}
+
+	public void setBridge(LoopbackBridge bridge) {
+		this.bridge = bridge;
+	}
+
+	public void onSessionResumed() {
+		ChannelHandlerContext c = this.ctx;
+		if (c == null || destroyed || closed) {
+			return;
+		}
+		Runnable r = () -> {
+			if (destroyed || closed) {
+				return;
+			}
+			lastReadNanos = System.nanoTime();
+			if (bridge != null) {
+				bridge.setLocalNetDead(false);
+			}
+			if (holding) {
+				holding = false;
+				ConnHoldClient.LOGGER.info("[ConnHold] 断流重连续传成功，连接已恢复（保持了 {}s）",
+						TimeUnit.NANOSECONDS.toSeconds(lastReadNanos - holdStartedNanos));
+			}
+		};
+		if (c.executor().inEventLoop()) {
+			r.run();
+		} else {
+			c.executor().execute(r);
+		}
 	}
 
 	private static int clampHold(int s) {
@@ -165,6 +197,9 @@ public final class HoldTimeoutHandler extends ChannelInboundHandlerAdapter {
 		if (probeFuture != null && probeFuture.isDone()) {
 			lastProbeResult = probeFuture.getNow(Boolean.FALSE);
 			probeFuture = null;
+			if (bridge != null) {
+				bridge.setLocalNetDead(!Boolean.TRUE.equals(lastProbeResult));
+			}
 		}
 
 		if (idle < VANILLA_TIMEOUT_NANOS && holding) {
@@ -178,6 +213,9 @@ public final class HoldTimeoutHandler extends ChannelInboundHandlerAdapter {
 			probeFuture = null;
 			lastProbeResult = null;
 			probeStartedNanos = 0L;
+			if (bridge != null) {
+				bridge.setLocalNetDead(false);
+			}
 		} else if (probeEnabled && probeFuture == null
 				&& (probeStartedNanos == 0L || now - probeStartedNanos >= PROBE_INTERVAL_NANOS)) {
 			probeStartedNanos = now;

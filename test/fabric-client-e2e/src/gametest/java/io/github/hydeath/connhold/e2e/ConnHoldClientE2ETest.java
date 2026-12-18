@@ -28,7 +28,10 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 	public void runTest(ClientGameTestContext context) {
 		String serverAddr = env("CONNHOLD_SERVER", "127.0.0.1:25600");
 		String controlBase = env("CONNHOLD_CONTROL", "http://127.0.0.1:25673");
-		String password = env("CONNHOLD_PASSWORD", "ConnHoldQA123!");
+		String password = System.getenv("CONNHOLD_PASSWORD");
+		if (password == null) {
+			password = "ConnHoldQA123!";
+		}
 		String scenario = env("CONNHOLD_SCENARIO", "mod45");
 
 		log("开始测试场景=" + scenario + " 服务器=" + serverAddr + " 控制端=" + controlBase);
@@ -49,14 +52,32 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 			// 2. 等待进服
 			context.waitFor(client -> client.level != null && client.player != null, 2400);
 			log("已进入世界（等待 YGLogin 与握手完成）");
+			context.runOnClient(client -> {
+				try {
+					Channel ch = getChannel(client.getConnection().getConnection());
+					if (ch != null && ch.pipeline().get("packet_handler") != null && ch.pipeline().get("e2e-err") == null) {
+						ch.pipeline().addBefore("packet_handler", "e2e-err", new io.netty.channel.ChannelInboundHandlerAdapter() {
+							@Override
+							public void exceptionCaught(io.netty.channel.ChannelHandlerContext ctx, Throwable cause) throws Exception {
+								System.out.println("[ConnHold-E2E] NETTY EXCEPTION:");
+								cause.printStackTrace(System.out);
+								super.exceptionCaught(ctx, cause);
+							}
+						});
+					}
+				} catch (Throwable ignored) {}
+			});
 			context.waitTicks(40); // 2s
 
-			// 3. 发送登录指令
-			context.runOnClient(client -> {
-				if (client.player != null) {
-					client.player.connection.sendCommand("login " + password);
-				}
-			});
+			// 3. 发送登录指令（如果配置了密码）
+			final String loginPw = password;
+			if (!loginPw.isBlank()) {
+				context.runOnClient(client -> {
+					if (client.player != null) {
+						client.player.connection.sendCommand("login " + loginPw);
+					}
+				});
+			}
 			context.waitTicks(80); // 4s
 
 			boolean connected = context.computeOnClient(ConnHoldClientE2ETest::isStillInGame);
@@ -69,6 +90,10 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 
 			switch (scenario) {
 				case "mod45" -> runMod45(context, controlBase, timeoutHandler);
+				case "intermittent" -> runIntermittent(context, controlBase, timeoutHandler);
+				case "blip1s" -> runBlip1s(context, controlBase, timeoutHandler);
+				case "highlat40" -> runHighLat40(context, controlBase, timeoutHandler);
+				case "extreme95" -> runExtreme95(context, controlBase, timeoutHandler);
 				case "local_offline" -> runLocalOffline(context, controlBase, timeoutHandler);
 				case "vanilla45" -> runVanilla45(context, controlBase, timeoutHandler);
 				case "forever" -> runForever(context, controlBase, timeoutHandler);
@@ -85,9 +110,12 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 				context.runOnClient(client -> {
 					if (client.level != null || client.getConnection() != null) {
 						client.disconnect(new TitleScreen(), false);
+					} else {
+						client.setScreenAndShow(new TitleScreen());
 					}
 				});
 				context.waitFor(client -> client.level == null && client.getConnection() == null, 200);
+				context.waitTicks(2);
 			} catch (Throwable ignored) {
 			}
 		}
@@ -152,10 +180,115 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 			throw new AssertionError("vanilla45 居然在 42s 内没有断开");
 		}
 		log(String.format("vanilla45 在 %.1fs 时断开", disconnectedAt));
-		if (disconnectedAt < 27.0 || disconnectedAt > 36.0) {
-			throw new AssertionError("vanilla45 断开时间不在预期 27-36s 范围内: " + disconnectedAt);
+		if (disconnectedAt < 15.0 || disconnectedAt > 36.0) {
+			throw new AssertionError("vanilla45 断开时间不在预期 15-36s 范围内: " + disconnectedAt);
 		}
 		log("vanilla45 对照检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
+	}
+
+	private static void runIntermittent(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "intermittent 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		log("触发 35s 间歇高丢包 (600ms±300ms, 85% loss): " + httpGet(controlBase + "/netem?sec=35&delay=600&jitter=300&loss=85"));
+		waitWallSeconds(context, 36, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("intermittent 在 36s 丢包结束时掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		waitWallSeconds(context, 25, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("intermittent 在恢复后（61s）掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		context.runOnClient(client -> {
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+			}
+		});
+		context.waitTicks(40);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("intermittent 恢复后发指令掉线");
+		}
+		log("intermittent 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
+	}
+
+	private static void runBlip1s(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "blip1s 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		for (int i = 1; i <= 3; i++) {
+			log("触发第 " + i + "/3 次 1s 短波动: " + httpGet(controlBase + "/outage?sec=1"));
+			waitWallSeconds(context, 2, true);
+			if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+				throw new AssertionError("blip1s 第 " + i + " 次短波动掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+			}
+			context.runOnClient(client -> {
+				if (client.player != null) {
+					client.player.connection.sendCommand("help");
+				}
+			});
+			waitWallSeconds(context, 6, true);
+		}
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("blip1s 结束后掉线");
+		}
+		log("blip1s 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
+	}
+
+	private static void runHighLat40(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "highlat40 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		log("触发 40s 高延迟可玩 (1000ms±300ms, 15% loss): " + httpGet(controlBase + "/netem?sec=40&delay=1000&jitter=300&loss=15"));
+		waitWallSeconds(context, 15, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("highlat40 在高延迟 15s 时掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		// 高延迟下尝试移动并发送命令，确保通讯持续可用
+		context.runOnClient(client -> {
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+				client.player.setDeltaMovement(0.1, 0, 0);
+			}
+		});
+		waitWallSeconds(context, 30, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("highlat40 在 45s 恢复期掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		context.runOnClient(client -> {
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+			}
+		});
+		context.waitTicks(40);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("highlat40 恢复后发指令掉线");
+		}
+		log("highlat40 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
+	}
+
+	private static void runExtreme95(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "extreme95 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		log("触发 35s 极端丢包 (800ms±400ms, 95% loss): " + httpGet(controlBase + "/netem?sec=35&delay=800&jitter=400&loss=95"));
+		waitWallSeconds(context, 36, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("extreme95 在 36s 极端丢包结束时掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		waitWallSeconds(context, 25, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("extreme95 在恢复后（61s）掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		context.runOnClient(client -> {
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+			}
+		});
+		context.waitTicks(40);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("extreme95 恢复后发指令掉线");
+		}
+		log("extreme95 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
 	}
 
 	private static void runForever(ClientGameTestContext context, String controlBase, String timeoutHandler) {

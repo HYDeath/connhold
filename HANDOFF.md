@@ -70,7 +70,18 @@
 - [x] Fabric：超时替换 / 自诊断 / actionbar / 握手
 - [x] 多版本构建（1.21–26.4）
 - [x] 测试：混沌代理模拟断流、真实 Fabric 26.3 客户端四场景实测、活死人用例（`tc`/防火墙与 100 人真实并发压测仍待生产级压测）
-- [ ] 第二里程碑：可续接会话（TCP 复用端口）、CC 优先通道、带宽/波动分类日志
+- [x] 第二里程碑核心：可续接会话（v2，TCP 复用 `25565` 端口，已于独立测试虚拟机完成实测）
+  - **VC 插件（`velocity/`）**：`ConnHoldChannelInitializer`（`PostOrder.LAST` 包装 `ServerChannelInitializerHolder`，保留 Ambassador 等插件）、`RelayChannel`（持久虚拟通道，隔离物理 `SocketChannel` 重置并保留真实 `InetSocketAddress`）、`HoldSession`（`RAW → AWAITING_SYN → FRAMED` 无竞态切换、8KB 聚合块 `SendRing` 防堆放大、无物理连接到期释放）、`SessionRegistry`（`sessionId` + 16B token 常量时间校验）、`NetworkMonitor`（6s 滑动探测失败窗 + 强探测失败触发间歇高丢包保持）、`HoldCoordinator.protectStaleKeepAlive`（事件期 12s 未回音提前按序代答 KeepAlive）、`ensureGuardInstalled` 兜底全员挂接。
+  - **Fabric 客户端 MOD（`fabric/`）**：`ConnectionConnectMixin` 重定向 `Connection.connect` 至本机回环桥 `LoopbackBridge`（支持黑洞/19s `ECONNRESET` 后每 1.2s 后台 `MAGIC + FRAME_RESUME` 重连，8s 静默探测性重连 + 字节位移去重，3500ms 连接超时）、`ClientSendRing`（8KB 聚合块）、`ClientOutboundGate`（升级瞬时出站闸门 + 离线保持期按 500ms 配对节流 `MovePlayer` 与 `minecraft:client_tick_end`，兼顾 Paper/Folia 超频限制与 `receivedPositionThisTick` 校验）、兼容 v1/v2 服务端。
+  - **虚拟机（`E:\虚拟机\ConnHold-TestVM\`，Ubuntu 24.04 + Temurin Java 25 + Folia 26.3 + Velocity 4.4.0）实测矩阵全部通过**：
+    - `swarm.js`（1.21.4 via ViaVersion）：`smoke3` (`3/3`)、`outage45 100 10` (`90/90` MOD 存活恢复、`0/10` 原版掉线、0 OOM)、`intermittent35 50 5` (`45/45` MOD 存活恢复)、`lag35 50 5` (`45/45` MOD + `5/5` 原版全在线)、`single_bad 20 2` (仅单玩家 22.4s 释放、0 活死人、其余 19 人不受影响)、`zombie110 50 5` (40s `45/45` MOD、105s `0/45`、120s 熔断释放、0 活死人)、`blip1s 30 5` (`MOD=25/25`, `原版=5/5`, `resumeCount=0`, `newEvents=0`)、`highlat40 30 5` (40s `1000ms±300ms` 15% 丢包：`MOD=25/25`, `原版=5/5`, `resumeCount=0`, `newEvents=0`)、`extreme95 50 5` (35s `800ms±400ms` 95% 丢包：`MOD=45/45` 存活恢复、`原版=0/5`)。
+    - 真实 Fabric 26.3 客户端（`test/fabric-client-e2e`）：`mod45`（单端及 20 机器人同服并发：30s 进入保持，45s 断流结束即续传恢复，`/help` 正常）、`intermittent`（35s 85% 丢包：`EXIT=0`）、`blip1s`（3×1s 短波动：`EXIT=0`，无保持无重连）、`highlat40`（40s 高延迟可玩：`EXIT=0`，延迟期间及恢复后 `/help` 均正常返回）、`extreme95`（35s 95% 丢包：`EXIT=0`）、`local_offline`（30.2s 按原版断开：`EXIT=0`）、`vanilla45`（无 MOD 对照组 19.4s 受 Windows TCP `ECONNRESET` 断开：`EXIT=0`）、`forever`（90.5s 硬上限断开：`EXIT=0`，0 活死人）。
+  - **已修复的实测问题**：
+    1. `rx.discardReadBytes()` 原地覆写未 flush `readRetainedSlice` 导致升级后 `DecoderException` → 改为仅拷贝尾部到新 `ByteBuf`。
+    2. `SendRing` 小包单条对象开销导致百人长断流 `-Xmx1G` OOM → 改为 8KB 聚合块。
+    3. 离线期间积压大量移动/`tick_end` 包导致恢复瞬间触发 Folia 超频踢人，及单丢 `tick_end` 触发 `invalid_player_movement` → 改为 500ms 成对节流放行（使用 `PacketType` ID 跨混淆版本兼容）。
+    4. `fault.sh` 中 `exec -a` 覆盖进程导致定时自动恢复失效 → 修正为 `CONNHOLD_AUTOCLEAR=1 sleep $sec && ...`。
+- [ ] 待后续：CC 优先通道队列精细化、带宽/波动分类日志、GitHub 远端与 Modrinth 发布准备
 
 ## 接手注意
 - 路径含中文，`gradlew.bat` 会失败；直接用本机 `gradle`（9.2.1）。VC 插件：`cd velocity; gradle build`。

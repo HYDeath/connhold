@@ -2,8 +2,12 @@ package io.github.hydeath.connhold;
 
 import io.github.hydeath.connhold.net.AckPayload;
 import io.github.hydeath.connhold.net.HelloPayload;
+import io.github.hydeath.connhold.net.UpgradeOkPayload;
+import io.github.hydeath.connhold.net.UpgradeReqPayload;
 import io.github.hydeath.connhold.probe.NetworkProbe;
 import io.github.hydeath.connhold.timeout.HoldTimeoutHandler;
+import io.github.hydeath.connhold.transport.ClientOutboundGate;
+import io.github.hydeath.connhold.transport.LoopbackBridge;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelPipeline;
@@ -21,10 +25,13 @@ import java.util.List;
 
 public final class ConnHoldClient implements ClientModInitializer {
 	public static final String MOD_ID = "connhold";
-	public static final int PROTOCOL_VERSION = 1;
+	public static final int PROTOCOL_VERSION = 2;
 	public static final Logger LOGGER = LoggerFactory.getLogger("ConnHold");
 
 	private static String modVersion = "unknown";
+	private static volatile LoopbackBridge pendingBridge;
+	private static volatile ClientOutboundGate pendingGate;
+	private static volatile long pendingSessionId;
 
 	@Override
 	public void onInitializeClient() {
@@ -36,6 +43,7 @@ public final class ConnHoldClient implements ClientModInitializer {
 		io.github.hydeath.connhold.compat.NetCompat.registerPayloads();
 
 		ClientPlayNetworking.registerGlobalReceiver(AckPayload.TYPE, (payload, context) -> onAck(payload));
+		ClientPlayNetworking.registerGlobalReceiver(UpgradeOkPayload.TYPE, (payload, context) -> onUpgradeOk(payload));
 
 		// 进入 play 阶段后发送 hello。服务端没装插件时，原版/Paper 会直接忽略未知的自定义负载。
 		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
@@ -46,8 +54,8 @@ public final class ConnHoldClient implements ClientModInitializer {
 	}
 
 	private static void onAck(AckPayload ack) {
-		if (ack.protocolVersion() != PROTOCOL_VERSION) {
-			LOGGER.info("[ConnHold] 服务端协议版本 {} 与本地 {} 不一致，保持原版行为", ack.protocolVersion(), PROTOCOL_VERSION);
+		if (ack.protocolVersion() < 1 || ack.protocolVersion() > PROTOCOL_VERSION) {
+			LOGGER.info("[ConnHold] 服务端协议版本 {} 与本地 {} 不兼容，保持原版行为", ack.protocolVersion(), PROTOCOL_VERSION);
 			return;
 		}
 		ClientPacketListener listener = net.minecraft.client.Minecraft.getInstance().getConnection();
@@ -71,6 +79,7 @@ public final class ConnHoldClient implements ClientModInitializer {
 		}
 		int hold = ack.holdSeconds();
 		int recover = ack.recoverSeconds();
+		LoopbackBridge bridge = LoopbackBridge.forLocalChannel(channel);
 
 		channel.eventLoop().execute(() -> {
 			if (!channel.isOpen()) {
@@ -78,23 +87,72 @@ public final class ConnHoldClient implements ClientModInitializer {
 			}
 			ChannelPipeline pipeline = channel.pipeline();
 			ChannelHandler current = pipeline.get(HoldTimeoutHandler.HANDLER_NAME);
+			HoldTimeoutHandler activeHandler = null;
 			if (current instanceof HoldTimeoutHandler mine) {
 				mine.updateAck(hold, recover);
+				mine.setBridge(bridge);
+				activeHandler = mine;
 				LOGGER.info("[ConnHold] 已更新服务端参数：保持上限 {}s，恢复窗口 {}s", mine.holdSeconds(), recover);
 			} else if (current instanceof ReadTimeoutHandler) {
 				HoldTimeoutHandler mine = new HoldTimeoutHandler(hold, recover, probeEnabled, targets);
+				mine.setBridge(bridge);
 				pipeline.replace(HoldTimeoutHandler.HANDLER_NAME, HoldTimeoutHandler.HANDLER_NAME, mine);
-				LOGGER.info("[ConnHold] 服务端已启用 ConnHold：保持上限 {}s，恢复窗口 {}s，自诊断{}",
-						mine.holdSeconds(), recover, probeEnabled ? "开启 " + targets : "关闭");
+				activeHandler = mine;
+				LOGGER.info("[ConnHold] 服务端已启用 ConnHold v{}：保持上限 {}s，恢复窗口 {}s，自诊断{}",
+						ack.protocolVersion(), mine.holdSeconds(), recover, probeEnabled ? "开启 " + targets : "关闭");
 			} else {
 				// 没有原版 timeout handler，或已被其他 MOD 替换：不介入，保持现状
 				LOGGER.warn("[ConnHold] 未找到原版 timeout handler（当前：{}），不启用保持",
 						current == null ? "无" : current.getClass().getName());
+				return;
+			}
+
+			if (ack.protocolVersion() >= 2 && ack.token() != null && bridge != null) {
+				if (bridge.isFramed()) {
+					bridge.updateHoldSeconds(hold);
+					return;
+				}
+				if (pipeline.get("packet_handler") == null) {
+					return;
+				}
+				final HoldTimeoutHandler hRef = activeHandler;
+				bridge.configureSession(ack.sessionId(), ack.token(), hold, hRef::onSessionResumed);
+				ClientOutboundGate gate = new ClientOutboundGate(bridge);
+				gate.armOnNextUpgradeReq();
+				if (pipeline.get("connhold-gate") != null) {
+					pipeline.remove("connhold-gate");
+				}
+				pipeline.addBefore("packet_handler", "connhold-gate", gate);
+				pendingBridge = bridge;
+				pendingGate = gate;
+				pendingSessionId = ack.sessionId();
+				ClientPlayNetworking.send(new UpgradeReqPayload(ack.sessionId()));
 			}
 		});
 	}
 
+	private static void onUpgradeOk(UpgradeOkPayload ok) {
+		LoopbackBridge bridge = pendingBridge;
+		ClientOutboundGate gate = pendingGate;
+		long sid = pendingSessionId;
+		pendingBridge = null;
+		pendingGate = null;
+		pendingSessionId = 0L;
+		if (bridge != null && ok.sessionId() == sid) {
+			bridge.switchToFramedAndSendSyn(gate);
+			LOGGER.info("[ConnHold] 已升级至 v2 可恢复会话（sessionId={}）", sid);
+		} else if (gate != null) {
+			gate.release();
+		}
+	}
+
 	private static void resetToVanilla(ClientPacketListener handler) {
+		if (pendingGate != null) {
+			pendingGate.release();
+			pendingGate = null;
+		}
+		pendingBridge = null;
+		pendingSessionId = 0L;
 		Connection connection = handler.getConnection();
 		if (connection == null || connection.isMemoryConnection()) {
 			return;

@@ -18,6 +18,7 @@ final class HoldCoordinator {
 
     static final String INTERCEPTOR = "connhold-keepalive";
     private static final long MAX_PENDING_AGE_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long STALE_KEEPALIVE_NANOS = TimeUnit.SECONDS.toNanos(12);
 
     private final ProxyServer proxy;
     private final Config cfg;
@@ -137,6 +138,45 @@ final class HoldCoordinator {
         }
         if (wrote) {
             backend.flush();
+        }
+    }
+
+    /** 在主动断流事件期间保护间歇丢包玩家：若后端 KeepAlive 超过 12s 未得回音且玩家仍在保持预算内，提前按序代答。 */
+    void protectStaleKeepAlive(Player player, PlayerGuard g) {
+        if (monitor == null || !monitor.isActive() || !g.isActive() || !monitor.shouldHold(g, System.currentTimeMillis())) {
+            return;
+        }
+        try {
+            Object server = VelocityInternals.connectedServer(player);
+            if (server == null) {
+                return;
+            }
+            Channel backend = VelocityInternals.backendChannel(server);
+            if (backend == null || !backend.isActive()) {
+                return;
+            }
+            Map<Long, Long> pending = VelocityInternals.pendingPings(server);
+            if (pending == null || pending.isEmpty()) {
+                return;
+            }
+            long nowNanos = System.nanoTime();
+            boolean hasStale = false;
+            for (Long sentAt : pending.values()) {
+                if (sentAt != null && nowNanos - sentAt >= STALE_KEEPALIVE_NANOS) {
+                    hasStale = true;
+                    break;
+                }
+            }
+            if (!hasStale) {
+                return;
+            }
+            ClassLoader loader = player.getClass().getClassLoader();
+            backend.eventLoop().execute(() -> {
+                if (g.isActive() && backend.isActive() && monitor.shouldHold(g, System.currentTimeMillis())) {
+                    answerPendingInOrder(server, backend, loader);
+                }
+            });
+        } catch (RuntimeException ignored) {
         }
     }
 

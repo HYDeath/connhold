@@ -28,6 +28,10 @@ final class NetworkMonitor {
     private final EventLog eventLog;
 
     // 探测状态（仅 monitor 线程写）
+    private static final int WINDOW_SIZE = 6;
+    private final boolean[] recentFails = new boolean[WINDOW_SIZE];
+    private int windowIdx;
+    private int failInWindow;
     private int failRounds;
     private int okRounds;
     private long firstFailAt;
@@ -60,8 +64,16 @@ final class NetworkMonitor {
         if (probesAvailable && probeOk > 0) {
             lastProbeSuccessAt = now;
         }
+        if (probesAvailable) {
+            boolean prev = recentFails[windowIdx];
+            recentFails[windowIdx] = allFail;
+            windowIdx = (windowIdx + 1) % WINDOW_SIZE;
+            if (prev != allFail) {
+                failInWindow += allFail ? 1 : -1;
+            }
+        }
         if (allFail) {
-            if (failRounds == 0) {
+            if (failRounds == 0 && failInWindow <= 1) {
                 firstFailAt = now;
             }
             failRounds++;
@@ -89,24 +101,26 @@ final class NetworkMonitor {
         if (!active) {
             boolean start;
             if (probeHealthy) {
+                boolean probeOutage = failRounds >= 2 || failInWindow >= 3;
+                boolean strongProbeOutage = failRounds >= 4 || failInWindow >= 4;
                 boolean massSilent = online >= 2 && silent >= 2 && silent * 2 >= online;
-                boolean soloOutage = online == 1 && silent == 1 && failRounds >= 5;
-                start = failRounds >= 2 && (massSilent || soloOutage);
+                boolean soloOutage = online == 1 && silent == 1 && (failRounds >= 4 || failInWindow >= 4);
+                start = (probeOutage && massSilent) || (strongProbeOutage && online >= 1) || soloOutage;
             } else {
                 start = online >= 3 && silent >= 3 && silent * 2 >= online;
             }
             if (start) {
-                startEvent(now, probeHealthy ? firstFailAt : now - SILENT_MS, online, silent);
+                startEvent(now, probeHealthy && firstFailAt > 0 ? firstFailAt : now - SILENT_MS, online, silent);
             }
             return;
         }
 
         // 事件进行中
-        boolean recovered = probeHealthy ? okRounds >= 2 : silent * 2 < Math.max(1, online);
+        boolean recovered = probeHealthy ? okRounds >= 3 : silent * 2 < Math.max(1, online);
         if (recovered && recoveredAt == 0) {
             recoveredAt = now;
             log.info("[ConnHold] 网络已恢复，等待被保持的玩家续上（事件 #{}）", eventId);
-        } else if (!recovered && recoveredAt != 0 && (probeHealthy ? failRounds >= 2 : true)) {
+        } else if (!recovered && recoveredAt != 0 && (probeHealthy ? (failRounds >= 2 || failInWindow >= 3) : true)) {
             recoveredAt = 0; // 再次断流，事件延续
         }
         boolean tailDone = recoveredAt != 0 && now - recoveredAt > cfg.recoveryTailMs;

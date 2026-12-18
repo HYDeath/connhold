@@ -34,6 +34,8 @@ final class PlayerGuard extends ChannelDuplexHandler {
     private volatile boolean hasMod;
     private volatile boolean active = true;
     private volatile Channel channel;
+    private volatile HoldSession session;
+    private volatile ChannelHandlerContext ctx;
     private boolean swallowedWritability;
     private boolean fired;
     private ScheduledFuture<?> tick;
@@ -69,8 +71,21 @@ final class PlayerGuard extends ChannelDuplexHandler {
         return channel;
     }
 
+    void attachSession(HoldSession session) {
+        this.session = session;
+    }
+
+    void onSessionAlive() {
+        lastRead = System.currentTimeMillis();
+        ChannelHandlerContext c = this.ctx;
+        if (holding && c != null && c.channel().isActive()) {
+            endHold(c, true);
+        }
+    }
+
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
+        this.ctx = ctx;
         channel = ctx.channel();
         lastRead = System.currentTimeMillis();
         tick = ctx.executor().scheduleAtFixedRate(() -> check(ctx), 1, 1, TimeUnit.SECONDS);
@@ -78,6 +93,7 @@ final class PlayerGuard extends ChannelDuplexHandler {
 
     @Override
     public void handlerRemoved(ChannelHandlerContext ctx) {
+        this.ctx = null;
         stop();
     }
 
@@ -134,8 +150,14 @@ final class PlayerGuard extends ChannelDuplexHandler {
             endHold(ctx, false);
         }
 
+        HoldSession s = this.session;
+        if (!should && s != null && !s.hasPhysical()) {
+            fire(ctx);
+            return;
+        }
+
         if (holding) {
-            long pending = pendingBytes(ctx.channel());
+            long pending = pendingBytes(ctx.channel(), s);
             if (pending > coordinator.perPlayerLimit()) {
                 endHold(ctx, false);
                 fire(ctx);
@@ -170,8 +192,10 @@ final class PlayerGuard extends ChannelDuplexHandler {
         ctx.close();
     }
 
-    static long pendingBytes(Channel ch) {
+    static long pendingBytes(Channel ch, HoldSession s) {
         ChannelOutboundBuffer ob = ch.unsafe().outboundBuffer();
-        return ob == null ? 0 : ob.totalPendingWriteBytes();
+        long obPending = ob == null ? 0 : ob.totalPendingWriteBytes();
+        long ringPending = s == null ? 0 : s.bufferedBytes();
+        return Math.max(obPending, ringPending);
     }
 }

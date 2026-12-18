@@ -1,11 +1,15 @@
 package io.github.hydeath.connhold.velocity;
 
 import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.ProxyServer;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelInitializer;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 /**
  * 访问 Velocity 内部实现（3.4.0 – 4.4.x 已核对类名与方法签名一致）。
@@ -121,5 +125,29 @@ final class VelocityInternals {
         Class<?> vsc = Class.forName("com.velocitypowered.proxy.connection.backend.VelocityServerConnection", false, proxyLoader);
         vsc.getMethod("getConnection");
         vsc.getMethod("getPendingPings");
+        Class<?> vs = Class.forName("com.velocitypowered.proxy.VelocityServer", false, proxyLoader);
+        vs.getDeclaredField("cm");
+        Class<?> cm = Class.forName("com.velocitypowered.proxy.network.ConnectionManager", false, proxyLoader);
+        cm.getMethod("getServerChannelInitializer");
+        Class<?> holder = Class.forName("com.velocitypowered.proxy.network.ServerChannelInitializerHolder", false, proxyLoader);
+        holder.getMethod("get");
+        holder.getMethod("set", ChannelInitializer.class);
+    }
+
+    /** 包装 Velocity 的客户端入站 ChannelInitializer，保留已有包装器（如 Ambassador）。 */
+    @SuppressWarnings("unchecked")
+    static ChannelInitializer<Channel> wrapServerInitializer(
+            ProxyServer proxy,
+            UnaryOperator<ChannelInitializer<Channel>> wrapper) throws ReflectiveOperationException {
+        Field cmField = proxy.getClass().getDeclaredField("cm");
+        cmField.setAccessible(true);
+        Object cm = cmField.get(proxy);
+        Object holder = cm.getClass().getMethod("getServerChannelInitializer").invoke(cm);
+        Method get = holder.getClass().getMethod("get");
+        Method set = holder.getClass().getMethod("set", ChannelInitializer.class);
+        ChannelInitializer<Channel> prev = (ChannelInitializer<Channel>) get.invoke(holder);
+        ChannelInitializer<Channel> next = wrapper.apply(prev);
+        set.invoke(holder, next);
+        return prev;
     }
 }
