@@ -163,8 +163,8 @@ class BotV2Bridge {
       }
     });
 
-    sock.on('close', () => this.shutdownByClient());
-    sock.on('error', () => this.shutdownByClient());
+    sock.on('close', () => this.shutdownByClient('local_close'));
+    sock.on('error', () => this.shutdownByClient('local_error'));
   }
 
   configureSession(sessionIdBuf, tokenBuf, holdSeconds) {
@@ -299,8 +299,19 @@ class BotV2Bridge {
             continue;
           }
           if (type === TYPE_RESUME_ERR) {
-            this.onFatal('resume_err_' + (rx[off + 1] ?? 0));
-            this.closeAll();
+            if (rx.length - off < 2) break;
+            const errCode = rx[off + 1];
+            off += 2;
+            if (errCode === 3 && this.serverBytesRecv > resumeAtSeq) {
+              if (this.candidateSock === sock) this.candidateSock = null;
+              sock.destroy();
+              if (!this.remoteSock || this.remoteSock.destroyed) {
+                this.scheduleRedial(0);
+              }
+              return;
+            }
+            this.onFatal('resume_err_' + errCode);
+            this.closeAll('resume_err_' + errCode);
             return;
           }
           sock.destroy();
@@ -423,19 +434,21 @@ class BotV2Bridge {
     return true;
   }
 
-  shutdownByClient() {
+  shutdownByClient(why) {
     if (this.closed) return;
+    if (why && !this.closeReason) this.closeReason = why;
     if (this.remoteSock && !this.remoteSock.destroyed && this.framed) {
       try {
-        this.remoteSock.write(Buffer.from([TYPE_CLOSE]), () => this.closeAll());
+        this.remoteSock.write(Buffer.from([TYPE_CLOSE]), () => this.closeAll(why));
         return;
       } catch {}
     }
-    this.closeAll();
+    this.closeAll(why);
   }
 
-  closeAll() {
+  closeAll(why) {
     if (this.closed) return;
+    if (why && !this.closeReason) this.closeReason = why;
     this.closed = true;
     if (this.tickTimer) { clearInterval(this.tickTimer); this.tickTimer = null; }
     if (this.redialTimer) { clearTimeout(this.redialTimer); this.redialTimer = null; }

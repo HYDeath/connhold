@@ -123,7 +123,7 @@ final class HoldSession {
             }
             if (physical == null) {
                 PlayerGuard g = this.guard;
-                if (g == null || !monitor.shouldHold(g, System.currentTimeMillis())) {
+                if (g == null || !monitor.shouldHold(g)) {
                     closeFromTimeoutOrError("断流保持已到期，释放离线会话");
                 }
             }
@@ -235,7 +235,7 @@ final class HoldSession {
             return;
         }
         PlayerGuard g = this.guard;
-        if (g == null || !monitor.shouldHold(g, System.currentTimeMillis())) {
+        if (g == null || !monitor.shouldHold(g)) {
             closeFromTimeoutOrError(null);
         }
     }
@@ -267,11 +267,8 @@ final class HoldSession {
         }
 
         long serverAck = this.clientBytesReceived;
-        newTcp.eventLoop().execute(() -> {
+        Runnable installAndAck = () -> {
             if (newTcp != this.physical || !newTcp.isActive()) {
-                if (leftover != null) {
-                    leftover.release();
-                }
                 relay.eventLoop().execute(() -> onPhysicalInactive(newTcp));
                 return;
             }
@@ -284,7 +281,28 @@ final class HoldSession {
             ok.writeLong(serverAck);
             newTcp.write(ok);
             newTcp.flush();
+        };
+        if (newTcp.eventLoop().inEventLoop()) {
+            installAndAck.run();
+        } else {
+            newTcp.eventLoop().execute(installAndAck);
+        }
 
+        // 在 relay.eventLoop() 按当前 SendRing 内容生成重放帧并发送给新物理连接（严格排在 TYPE_RESUME_OK 之后）
+        sendRing.replayFrom(clientAck, relay.alloc(), slice -> {
+            writeFrameTo(newTcp, clientBytesReceived, slice);
+        });
+        unackedRecvBytes = 0;
+        flushPhysical();
+
+        // 等重放帧刷出后再开启读取并消化 leftover，避免新上行包引发的回复插队到重放数据之前
+        newTcp.eventLoop().execute(() -> {
+            if (newTcp != this.physical || !newTcp.isActive()) {
+                if (leftover != null) {
+                    leftover.release();
+                }
+                return;
+            }
             newTcp.config().setAutoRead(true);
             if (leftover != null && leftover.isReadable()) {
                 try {
@@ -296,13 +314,6 @@ final class HoldSession {
                 leftover.release();
             }
         });
-
-        // 在 relay.eventLoop() 按当前 SendRing 内容生成重放帧并发送给新物理连接
-        sendRing.replayFrom(clientAck, relay.alloc(), slice -> {
-            writeFrameTo(newTcp, clientBytesReceived, slice);
-        });
-        unackedRecvBytes = 0;
-        flushPhysical();
 
         PlayerGuard g = this.guard;
         if (g != null) {

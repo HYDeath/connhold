@@ -22,14 +22,14 @@ import java.util.concurrent.TimeUnit;
 final class PlayerGuard extends ChannelDuplexHandler {
 
     /** 静默多久才进入保持状态。 */
-    private static final long HOLD_ENTER_MS = 3000;
+    private static final long HOLD_ENTER_NANOS = TimeUnit.SECONDS.toNanos(3);
 
     final UUID uuid;
-    private final long readTimeoutMs;
+    private final long readTimeoutNanos;
     private final NetworkMonitor monitor;
     private final HoldCoordinator coordinator;
 
-    private volatile long lastRead = System.currentTimeMillis();
+    private volatile long lastReadNanos = System.nanoTime();
     private volatile boolean holding;
     private volatile boolean hasMod;
     private volatile boolean active = true;
@@ -42,13 +42,13 @@ final class PlayerGuard extends ChannelDuplexHandler {
 
     PlayerGuard(UUID uuid, long readTimeoutMs, NetworkMonitor monitor, HoldCoordinator coordinator) {
         this.uuid = uuid;
-        this.readTimeoutMs = readTimeoutMs;
+        this.readTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(readTimeoutMs);
         this.monitor = monitor;
         this.coordinator = coordinator;
     }
 
-    long lastRead() {
-        return lastRead;
+    long lastReadNanos() {
+        return lastReadNanos;
     }
 
     boolean isHolding() {
@@ -76,7 +76,7 @@ final class PlayerGuard extends ChannelDuplexHandler {
     }
 
     void onSessionAlive() {
-        lastRead = System.currentTimeMillis();
+        lastReadNanos = System.nanoTime();
         ChannelHandlerContext c = this.ctx;
         if (holding && c != null && c.channel().isActive()) {
             endHold(c, true);
@@ -87,7 +87,7 @@ final class PlayerGuard extends ChannelDuplexHandler {
     public void handlerAdded(ChannelHandlerContext ctx) {
         this.ctx = ctx;
         channel = ctx.channel();
-        lastRead = System.currentTimeMillis();
+        lastReadNanos = System.nanoTime();
         tick = ctx.executor().scheduleAtFixedRate(() -> check(ctx), 1, 1, TimeUnit.SECONDS);
     }
 
@@ -117,7 +117,7 @@ final class PlayerGuard extends ChannelDuplexHandler {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-        lastRead = System.currentTimeMillis();
+        lastReadNanos = System.nanoTime();
         if (holding) {
             endHold(ctx, true);
         }
@@ -139,11 +139,11 @@ final class PlayerGuard extends ChannelDuplexHandler {
         if (fired || !ctx.channel().isActive()) {
             return;
         }
-        long now = System.currentTimeMillis();
-        long idle = now - lastRead;
+        long now = System.nanoTime();
+        long idle = now - lastReadNanos;
         boolean should = monitor.shouldHold(this, now);
 
-        if (!holding && should && idle >= HOLD_ENTER_MS) {
+        if (!holding && should && idle >= HOLD_ENTER_NANOS) {
             holding = true;
             coordinator.holdStarted(this);
         } else if (holding && !should) {
@@ -164,7 +164,7 @@ final class PlayerGuard extends ChannelDuplexHandler {
             }
             return;
         }
-        if (idle >= readTimeoutMs) {
+        if (idle >= readTimeoutNanos) {
             fire(ctx);
         }
     }

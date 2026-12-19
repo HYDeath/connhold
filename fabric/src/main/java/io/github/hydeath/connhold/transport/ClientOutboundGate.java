@@ -11,6 +11,7 @@ import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 
 import java.util.ArrayDeque;
 import java.util.Queue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 位于 MC Connection {@code packet_handler} 之前的出站闸门：
@@ -19,7 +20,7 @@ import java.util.Queue;
  */
 public final class ClientOutboundGate extends ChannelOutboundHandlerAdapter {
 
-	private static final long OFFLINE_MOVE_INTERVAL_MS = 500L;
+	private static final long OFFLINE_MOVE_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(500L);
 
 	private record Pending(Object msg, ChannelPromise promise) {
 	}
@@ -30,7 +31,8 @@ public final class ClientOutboundGate extends ChannelOutboundHandlerAdapter {
 	private volatile boolean holding;
 	private volatile boolean released;
 	private ChannelHandlerContext ctx;
-	private long lastOfflineMoveAt;
+	private boolean hasOfflineMove;
+	private long lastOfflineMoveNanos;
 	private boolean pendingTickEnd;
 
 	public ClientOutboundGate(LoopbackBridge bridge) {
@@ -55,24 +57,26 @@ public final class ClientOutboundGate extends ChannelOutboundHandlerAdapter {
 	@Override
 	public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
 		if (released) {
-			if (bridge != null && bridge.isOfflineHolding()) {
-				if (msg instanceof ServerboundMovePlayerPacket) {
-					long now = System.currentTimeMillis();
-					if (now - lastOfflineMoveAt < OFFLINE_MOVE_INTERVAL_MS) {
+			boolean offline = bridge != null && bridge.isOfflineHolding();
+			if (msg instanceof ServerboundMovePlayerPacket) {
+				if (offline) {
+					long now = System.nanoTime();
+					if (hasOfflineMove && now - lastOfflineMoveNanos < OFFLINE_MOVE_INTERVAL_NANOS) {
 						ReferenceCountUtil.release(msg);
 						promise.trySuccess();
 						return;
 					}
-					lastOfflineMoveAt = now;
-					pendingTickEnd = true;
-				} else if (isClientTickEnd(msg)) {
-					if (!pendingTickEnd) {
-						ReferenceCountUtil.release(msg);
-						promise.trySuccess();
-						return;
-					}
-					pendingTickEnd = false;
+					hasOfflineMove = true;
+					lastOfflineMoveNanos = now;
 				}
+				pendingTickEnd = true;
+			} else if (isClientTickEnd(msg)) {
+				if (offline && !pendingTickEnd) {
+					ReferenceCountUtil.release(msg);
+					promise.trySuccess();
+					return;
+				}
+				pendingTickEnd = false;
 			}
 			super.write(ctx, msg, promise);
 			return;

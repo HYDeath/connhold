@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit;
 /** 对外部公共地址做 TCP 连接测试。DNS 结果缓存，避免断流时 DNS 失败干扰判断。 */
 final class EgressProbe {
 
-    private static final long DNS_REFRESH_MS = 10 * 60 * 1000L;
+    private static final long DNS_REFRESH_NANOS = TimeUnit.MINUTES.toNanos(10);
 
     private final List<InetSocketAddress> targets;
     private final int timeoutMs;
@@ -70,10 +70,10 @@ final class EgressProbe {
     }
 
     private InetAddress resolve(String host) {
-        long now = System.currentTimeMillis();
+        long now = System.nanoTime();
         InetAddress cached = dnsCache.get(host);
         Long at = dnsTime.get(host);
-        if (cached != null && at != null && now - at < DNS_REFRESH_MS) {
+        if (cached != null && at != null && now - at < DNS_REFRESH_NANOS) {
             return cached;
         }
         try {

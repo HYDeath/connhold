@@ -81,6 +81,26 @@
     2. `SendRing` 小包单条对象开销导致百人长断流 `-Xmx1G` OOM → 改为 8KB 聚合块。
     3. 离线期间积压大量移动/`tick_end` 包导致恢复瞬间触发 Folia 超频踢人，及单丢 `tick_end` 触发 `invalid_player_movement` → 改为 500ms 成对节流放行（使用 `PacketType` ID 跨混淆版本兼容）。
     4. `fault.sh` 中 `exec -a` 覆盖进程导致定时自动恢复失效 → 修正为 `CONNHOLD_AUTOCLEAR=1 sleep $sec && ...`。
+- [x] 极端边界与超高延迟专项压测（`test/vm/extreme.js` + Fabric 26.3 真客户端，全部通过，VM `OutOfMemoryError: 0`，0 活死人）
+  - **7 个极端脚本场景（在保留 VM ±29s 时钟跳变下全部 `PASS`）**：
+    - `ultralat45`（`45s 2000ms±800ms 25%` 丢包 + 持续行走）：MOD `25/25`、`resumes=17`、原版 `5/5`（`PASS`）
+    - `flap_multi`（连续 3 波断流 `15s → 22s → 35s` + 持续行走）：MOD `25/25`、`resumes=25 → 50 → 75`、原版 `0/5`（`PASS`）
+    - `outage75`（`75s` 近 90s 硬上限断流 + 持续行走）：60s/90s MOD `25/25`、`resumes=25`、原版 `0/5`（`PASS`）
+    - `cc_resume`（`35s` 断流恢复瞬间并发 300 条恶意/半开/假 MAGIC 连接）：MOD `25/25`、`resumes=25`、原版 `0/5`（`PASS`）
+    - `fuzz_resume`（截断 MAGIC、非法类型 `0x99`、伪造 `sessionId`、翻转 1bit token、越界 `clientAck` `Long.MAX_VALUE`/`-1`、超大长度帧）：响应 `r1=`(空关)、`r2=0501`、`r3=0502`、`r4=0502`、`r5=0503`、`r6=0503`、`r7=0502`，正常玩家 `MOD 3/3`、`原版 2/2`（`PASS`）
+    - `quit_during_outage`（40s 断流第 5s `MZ502` 主动断开）：`MZ503` 恢复续传（`stayResumes=1`）；`MZ502` 恢复后未复活，于恢复期到期由 Velocity `read timed out` 释放、Folia 同步 `lost connection: Disconnected`（`PASS`）
+    - `asym_s2c`（仅丢弃 S→C `25565` + 出口 `443` 40s，C→S 正常）：33s MOD `18/18` / 原版 `0/2`，55s 恢复后 MOD `18/18`、`resumes=18` / 原版 `0/2`（`PASS`）
+  - **4 个真实 Fabric 26.3 客户端极端场景（`test/fabric-client-e2e`，全部 `EXIT=0`）**：
+    - `active_move_outage`（持续行走 `(4.8, -60.0, -7.4)` → `(4.8, -60.0, 126.3)` + 45s 断流）：30s 进入保持，保持 15s 后无损续传，`/help` 正常
+    - `flap_multi`（`15s → 22s → 35s` 三波断流）：每波后 `/help` 正常，第 3 波保持 6s 后无损续传
+    - `outage75`（75s 近上限断流）：30s 进入保持，保持 45s 后无损续传，`/help` 正常
+    - `ultralat45`（`45s 2000ms±800ms 25%` 丢包）：期间与恢复后 `/help` 均正常返回，零掉线
+  - **极端压测发现并修复的 4 个真实隐患**：
+    1. VM 同时开启 `systemd-timesyncd` 与 `vmware-toolbox-cmd timesync` 导致 ±29s 时钟跳变，击穿 `currentTimeMillis()` 超时判定 → `PlayerGuard`、`NetworkMonitor`、`HoldCoordinator`、`EgressProbe`、`LoopbackBridge`、`ClientOutboundGate` 全部计时改用单调时钟 `System.nanoTime()`（仅保留 `NetworkMonitor` 事件日志人类可读时间戳）。
+    2. `HoldSession.attachResumedPhysical` 在同 EventLoop 下 `TYPE_DATA` 可能先于 `TYPE_RESUME_OK` 发出，且 `leftover` 未等待重放帧刷出 → 同步/先行执行 `installAndAck` 并延后处理 `leftover`。
+    3. `NetworkMonitor` 高延迟抖动下 `okRounds >= 3` 易提前判定恢复 → 改为 `5` 轮并在 `endEvent` / 再次断流时重置 `firstFailNanos`。
+    4. `LoopbackBridge`（及 `bot-v2-bridge.js`）在超高延迟下把滞后候选连接上的 `resume_err_3` 当作致命错误误杀健康会话 → 仅在 `serverBytesRecv > resumeAtSeq` 时丢弃过期候选连接；`ClientOutboundGate` 改为在线/离线全程跟踪 `pendingTickEnd`，避免切换瞬间误丢 `minecraft:client_tick_end` 触发 `invalid_player_movement`。
+  - **已重建产物**：Velocity `connhold-velocity-0.1.0.jar`（已部署 VM）；Fabric 全部 9 版本（`1.21.1–26.4`）`BUILD SUCCESSFUL in 27s`，`26.1.2`/`26.2`/`26.3` 已刷新至 `E:\Minecraft - 服务端\ConnHold-测试\`（注：运行时实测覆盖 Fabric `26.3` 真客户端及 `1.21.4` mineflayer via ViaVersion，其余 7 个版本为编译与打包验证）。
 - [ ] 待后续：CC 优先通道队列精细化、带宽/波动分类日志、GitHub 远端与 Modrinth 发布准备
 
 ## 接手注意

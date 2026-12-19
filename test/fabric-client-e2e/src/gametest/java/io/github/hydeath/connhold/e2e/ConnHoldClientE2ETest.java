@@ -97,6 +97,10 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 				case "local_offline" -> runLocalOffline(context, controlBase, timeoutHandler);
 				case "vanilla45" -> runVanilla45(context, controlBase, timeoutHandler);
 				case "forever" -> runForever(context, controlBase, timeoutHandler);
+				case "active_move_outage" -> runActiveMoveOutage(context, controlBase, timeoutHandler);
+				case "flap_multi" -> runFlapMulti(context, controlBase, timeoutHandler);
+				case "outage75" -> runOutage75(context, controlBase, timeoutHandler);
+				case "ultralat45" -> runUltraLat45(context, controlBase, timeoutHandler);
 				default -> throw new IllegalArgumentException("未知场景: " + scenario);
 			}
 
@@ -108,6 +112,10 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 			}
 			try {
 				context.runOnClient(client -> {
+					if (client.options != null) {
+						client.options.keyUp.setDown(false);
+						client.options.keyJump.setDown(false);
+					}
 					if (client.level != null || client.getConnection() != null) {
 						client.disconnect(new TitleScreen(), false);
 					} else {
@@ -313,6 +321,142 @@ public final class ConnHoldClientE2ETest implements FabricClientGameTest {
 		if (totalSec < 85.0 || totalSec > 100.0) {
 			throw new AssertionError("forever 硬上限断开时间不在预期 85-100s 范围内: " + totalSec);
 		}
+	}
+
+	private static void runActiveMoveOutage(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "active_move_outage 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		context.runOnClient(client -> {
+			client.options.keyUp.setDown(true);
+		});
+		context.waitTicks(20);
+		String startPos = context.computeOnClient(ConnHoldClientE2ETest::playerPos);
+		log("开始持续行走（起点 " + startPos + "），触发 45s 断流: " + httpGet(controlBase + "/outage?sec=45"));
+
+		waitWallSeconds(context, 35, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("active_move_outage 在 35s 时掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		log("active_move_outage 35s 检查通过（持续移动中仍在线）");
+
+		waitWallSeconds(context, 25, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("active_move_outage 在恢复后（60s）掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		String endPos = context.computeOnClient(ConnHoldClientE2ETest::playerPos);
+		context.runOnClient(client -> {
+			client.options.keyUp.setDown(false);
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+			}
+		});
+		context.waitTicks(40);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("active_move_outage 恢复后发指令掉线");
+		}
+		log("active_move_outage 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s，终点 " + endPos + "）");
+	}
+
+	private static void runFlapMulti(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "flap_multi 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		context.runOnClient(client -> client.options.keyUp.setDown(true));
+
+		int[][] waves = { { 15, 22 }, { 22, 29 }, { 35, 48 } };
+		for (int i = 0; i < waves.length; i++) {
+			int outageSec = waves[i][0];
+			int waitSec = waves[i][1];
+			log("flap_multi 第 " + (i + 1) + "/3 波断流 " + outageSec + "s: " + httpGet(controlBase + "/outage?sec=" + outageSec));
+			waitWallSeconds(context, waitSec, true);
+			if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+				throw new AssertionError("flap_multi 第 " + (i + 1) + " 波（" + outageSec + "s）掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+			}
+			context.runOnClient(client -> {
+				if (client.player != null) {
+					client.player.connection.sendCommand("help");
+				}
+			});
+			context.waitTicks(20);
+			if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+				throw new AssertionError("flap_multi 第 " + (i + 1) + " 波恢复后发指令掉线");
+			}
+			log("flap_multi 第 " + (i + 1) + "/3 波恢复通过");
+		}
+		context.runOnClient(client -> client.options.keyUp.setDown(false));
+		log("flap_multi 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
+	}
+
+	private static void runOutage75(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "outage75 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		context.runOnClient(client -> client.options.keyUp.setDown(true));
+		log("触发 75s 近上限持续断流: " + httpGet(controlBase + "/outage?sec=75"));
+
+		waitWallSeconds(context, 60, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("outage75 在 60s 时掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		log("outage75 60s 检查通过（仍在线）");
+
+		waitWallSeconds(context, 30, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("outage75 在恢复后（90s）掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		context.runOnClient(client -> {
+			client.options.keyUp.setDown(false);
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+			}
+		});
+		context.waitTicks(40);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("outage75 恢复后发指令掉线");
+		}
+		log("outage75 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
+	}
+
+	private static void runUltraLat45(ClientGameTestContext context, String controlBase, String timeoutHandler) {
+		assertEquals("io.github.hydeath.connhold.timeout.HoldTimeoutHandler", timeoutHandler, "ultralat45 应已替换 timeout handler");
+
+		long t0 = System.currentTimeMillis();
+		context.runOnClient(client -> client.options.keyUp.setDown(true));
+		log("触发 45s 超高延迟 (2000ms±800ms, 25% loss): " + httpGet(controlBase + "/netem?sec=45&delay=2000&jitter=800&loss=25"));
+
+		waitWallSeconds(context, 22, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("ultralat45 在 22s 超高延迟中掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		context.runOnClient(client -> {
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+			}
+		});
+
+		waitWallSeconds(context, 35, true);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("ultralat45 在恢复后（57s）掉线了！" + context.computeOnClient(ConnHoldClientE2ETest::connStatus));
+		}
+		context.runOnClient(client -> {
+			client.options.keyUp.setDown(false);
+			if (client.player != null) {
+				client.player.connection.sendCommand("help");
+			}
+		});
+		context.waitTicks(40);
+		if (!context.computeOnClient(ConnHoldClientE2ETest::isStillInGame)) {
+			throw new AssertionError("ultralat45 恢复后发指令掉线");
+		}
+		log("ultralat45 检查通过（总耗时 " + ((System.currentTimeMillis() - t0) / 1000) + "s）");
+	}
+
+	private static String playerPos(Minecraft mc) {
+		if (mc.player == null) {
+			return "null";
+		}
+		return String.format("(%.1f, %.1f, %.1f)", mc.player.getX(), mc.player.getY(), mc.player.getZ());
 	}
 
 	private static void waitWallSeconds(ClientGameTestContext context, int seconds, boolean failFastIfDisconnected) {

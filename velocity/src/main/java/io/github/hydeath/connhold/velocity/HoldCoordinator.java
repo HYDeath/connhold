@@ -143,7 +143,7 @@ final class HoldCoordinator {
 
     /** 在主动断流事件期间保护间歇丢包玩家：若后端 KeepAlive 超过 12s 未得回音且玩家仍在保持预算内，提前按序代答。 */
     void protectStaleKeepAlive(Player player, PlayerGuard g) {
-        if (monitor == null || !monitor.isActive() || !g.isActive() || !monitor.shouldHold(g, System.currentTimeMillis())) {
+        if (monitor == null || !monitor.isActive() || !g.isActive() || !monitor.shouldHold(g)) {
             return;
         }
         try {
@@ -172,7 +172,7 @@ final class HoldCoordinator {
             }
             ClassLoader loader = player.getClass().getClassLoader();
             backend.eventLoop().execute(() -> {
-                if (g.isActive() && backend.isActive() && monitor.shouldHold(g, System.currentTimeMillis())) {
+                if (g.isActive() && backend.isActive() && monitor.shouldHold(g)) {
                     answerPendingInOrder(server, backend, loader);
                 }
             });

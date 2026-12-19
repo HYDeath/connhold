@@ -53,7 +53,9 @@ public final class LoopbackBridge {
 	private static final int MAX_FRAME_LEN = 2 * 1024 * 1024;
 	private static final long MAX_BUFFER_BYTES = 4L * 1024L * 1024L;
 	private static final int ACK_BATCH_BYTES = 32 * 1024;
-	private static final long SPECULATIVE_IDLE_MS = 8000L;
+	private static final long SPECULATIVE_IDLE_NANOS = TimeUnit.SECONDS.toNanos(8);
+	private static final long OFFLINE_HOLD_IDLE_NANOS = TimeUnit.SECONDS.toNanos(3);
+	private static final long CLIENT_SEND_IDLE_NANOS = TimeUnit.SECONDS.toNanos(3);
 	private static final long REDIAL_INTERVAL_MS = 1200L;
 
 	private static final NioEventLoopGroup GROUP = new NioEventLoopGroup(2, r -> {
@@ -81,9 +83,10 @@ public final class LoopbackBridge {
 
 	private long serverBytesRecv;
 	private long unackedRecvBytes;
-	private long lastRemoteReadAt = System.currentTimeMillis();
-	private long lastClientSendAt = System.currentTimeMillis();
-	private long outageStartedAt;
+	private long lastRemoteReadNanos = System.nanoTime();
+	private long lastClientSendNanos = System.nanoTime();
+	private boolean outageActive;
+	private long outageStartedNanos;
 
 	private volatile boolean localNetDead;
 	private Runnable onResumedListener;
@@ -174,7 +177,7 @@ public final class LoopbackBridge {
 				return;
 			}
 			this.remoteCh = f.channel();
-			this.lastRemoteReadAt = System.currentTimeMillis();
+			this.lastRemoteReadNanos = System.nanoTime();
 			if (localCh != null && localCh.isActive()) {
 				localCh.config().setAutoRead(true);
 			}
@@ -200,7 +203,7 @@ public final class LoopbackBridge {
 
 	public boolean isOfflineHolding() {
 		return framed && !userClosed
-				&& (remoteCh == null || !remoteCh.isActive() || System.currentTimeMillis() - lastRemoteReadAt >= 3000L);
+				&& (remoteCh == null || !remoteCh.isActive() || System.nanoTime() - lastRemoteReadNanos >= OFFLINE_HOLD_IDLE_NANOS);
 	}
 
 	public void updateHoldSeconds(int holdSeconds) {
@@ -219,7 +222,7 @@ public final class LoopbackBridge {
 			sendRing.clear();
 			serverBytesRecv = 0;
 			unackedRecvBytes = 0;
-			lastRemoteReadAt = System.currentTimeMillis();
+			lastRemoteReadNanos = System.nanoTime();
 
 			ByteBuf syn = remoteCh.alloc().buffer(9);
 			syn.writeByte(TYPE_SYN);
@@ -249,17 +252,18 @@ public final class LoopbackBridge {
 		if (userClosed || !framed) {
 			return;
 		}
-		long now = System.currentTimeMillis();
+		long now = System.nanoTime();
 		if (remoteCh != null && remoteCh.isActive() && unackedRecvBytes > 0) {
 			writeAckFrame(remoteCh, serverBytesRecv);
 			unackedRecvBytes = 0;
 		}
 		// 若本地网络正常但超过 8s 未见任何下行数据且仍在重连窗内，尝试建立新连接做无损续传探测
-		if (!localNetDead && now - lastRemoteReadAt >= SPECULATIVE_IDLE_MS
-				&& now - lastClientSendAt >= 3000L
+		if (!localNetDead && now - lastRemoteReadNanos >= SPECULATIVE_IDLE_NANOS
+				&& now - lastClientSendNanos >= CLIENT_SEND_IDLE_NANOS
 				&& candidateCh == null && redialFuture == null) {
-			if (outageStartedAt == 0) {
-				outageStartedAt = now;
+			if (!outageActive) {
+				outageActive = true;
+				outageStartedNanos = now;
 			}
 			scheduleRedial(0);
 		}
@@ -269,8 +273,9 @@ public final class LoopbackBridge {
 		if (userClosed || !framed) {
 			return;
 		}
-		if (outageStartedAt == 0) {
-			outageStartedAt = System.currentTimeMillis();
+		if (!outageActive) {
+			outageActive = true;
+			outageStartedNanos = System.nanoTime();
 		}
 		if (redialFuture == null) {
 			scheduleRedial(0);
@@ -292,7 +297,7 @@ public final class LoopbackBridge {
 		if (userClosed || !framed) {
 			return;
 		}
-		if (System.currentTimeMillis() - outageStartedAt > holdMs + 3000L) {
+		if (outageActive && System.nanoTime() - outageStartedNanos > TimeUnit.MILLISECONDS.toNanos(holdMs + 3000L)) {
 			closeBridge();
 			return;
 		}
@@ -328,7 +333,7 @@ public final class LoopbackBridge {
 					f.channel().close();
 				}
 				if (!userClosed && framed && (remoteCh == null || !remoteCh.isActive()
-						|| System.currentTimeMillis() - lastRemoteReadAt >= SPECULATIVE_IDLE_MS)) {
+						|| System.nanoTime() - lastRemoteReadNanos >= SPECULATIVE_IDLE_NANOS)) {
 					scheduleRedial(REDIAL_INTERVAL_MS);
 				}
 				return;
@@ -370,8 +375,8 @@ public final class LoopbackBridge {
 			redialFuture.cancel(false);
 			redialFuture = null;
 		}
-		outageStartedAt = 0;
-		lastRemoteReadAt = System.currentTimeMillis();
+		outageActive = false;
+		lastRemoteReadNanos = System.nanoTime();
 		handler.promoteToActive(resumeAtSeq);
 
 		sendRing.ack(serverAck);
@@ -456,7 +461,7 @@ public final class LoopbackBridge {
 				in.release();
 				return;
 			}
-			lastClientSendAt = System.currentTimeMillis();
+			lastClientSendNanos = System.nanoTime();
 			if (!framed) {
 				Channel r = remoteCh;
 				if (r != null && r.isActive()) {
@@ -548,7 +553,7 @@ public final class LoopbackBridge {
 					in.release();
 					return;
 				}
-				lastRemoteReadAt = System.currentTimeMillis();
+				lastRemoteReadNanos = System.nanoTime();
 				if (localCh != null && localCh.isActive()) {
 					localCh.write(in, localCh.voidPromise());
 				} else {
@@ -582,7 +587,24 @@ public final class LoopbackBridge {
 						continue;
 					}
 					if (type == TYPE_RESUME_ERR) {
+						if (rx.readableBytes() < 1) {
+							rx.resetReaderIndex();
+							return;
+						}
+						byte errCode = rx.readByte();
 						releaseRx();
+						// 若因旧物理连接仍在推进导致快照 ack 落后（reason=3 且当前已收字节已越过快照），
+						// 仅丢弃本次过期候选连接，不误杀健康会话；若旧连接已断则立即以最新位移重拨。
+						if (errCode == 3 && serverBytesRecv > resumeAtSeq) {
+							if (candidateCh == ch) {
+								candidateCh = null;
+							}
+							ch.close();
+							if (remoteCh == null || !remoteCh.isActive()) {
+								scheduleRedial(0);
+							}
+							return;
+						}
 						userClosed = true;
 						ch.close();
 						closeBridge();
@@ -618,8 +640,8 @@ public final class LoopbackBridge {
 							compactIfNeeded();
 							return;
 						}
-						lastRemoteReadAt = System.currentTimeMillis();
-						outageStartedAt = 0;
+						lastRemoteReadNanos = System.nanoTime();
+						outageActive = false;
 						sendRing.ack(ack);
 
 						ByteBuf payload = rx.readRetainedSlice(len);
@@ -636,8 +658,8 @@ public final class LoopbackBridge {
 							return;
 						}
 						long ack = rx.readLong();
-						lastRemoteReadAt = System.currentTimeMillis();
-						outageStartedAt = 0;
+						lastRemoteReadNanos = System.nanoTime();
+						outageActive = false;
 						sendRing.ack(ack);
 					}
 					default -> {
@@ -691,7 +713,7 @@ public final class LoopbackBridge {
 					candidateCh = null;
 				}
 				if (!userClosed && framed && (remoteCh == null || !remoteCh.isActive()
-						|| System.currentTimeMillis() - lastRemoteReadAt >= SPECULATIVE_IDLE_MS)) {
+						|| System.nanoTime() - lastRemoteReadNanos >= SPECULATIVE_IDLE_NANOS)) {
 					scheduleRedial(REDIAL_INTERVAL_MS);
 				}
 				return;
