@@ -113,4 +113,4 @@
 - 关键风险点：Paper/Folia 1.21+ 按 FIFO 顺序校验 KeepAlive，保持开始时必须在 `backend.eventLoop()` 内先按 `txNanos` 升序排空 `pendingPings` 再开启拦截。
 - CC 优先通道的设计在 docs/PLAN.md 第 7 节（第二里程碑）。
 - 不要把 `.tools/` 下的 jar 提交到仓库（已写进 .gitignore）。
-- GitHub 远端：待用户确认后再创建（建议 `HYDeath/connhold`，先设私有，发布时再公开）。
+- GitHub 远端：`https://github.com/HYDeath/connhold`（私有仓，含 `v0.1.0` Release 产物与 `docs/PROTOCOL.md` 供 CDN 复用；对外上架 Modrinth 前再按需清理内部交接信息后公开）。
