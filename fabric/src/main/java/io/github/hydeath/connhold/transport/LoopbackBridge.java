@@ -53,10 +53,10 @@ public final class LoopbackBridge {
 	private static final int MAX_FRAME_LEN = 2 * 1024 * 1024;
 	private static final long MAX_BUFFER_BYTES = 4L * 1024L * 1024L;
 	private static final int ACK_BATCH_BYTES = 32 * 1024;
-	private static final long SPECULATIVE_IDLE_NANOS = TimeUnit.SECONDS.toNanos(8);
+	private static final long SPECULATIVE_IDLE_NANOS = TimeUnit.SECONDS.toNanos(10);
 	private static final long OFFLINE_HOLD_IDLE_NANOS = TimeUnit.SECONDS.toNanos(3);
-	private static final long CLIENT_SEND_IDLE_NANOS = TimeUnit.SECONDS.toNanos(3);
 	private static final long REDIAL_INTERVAL_MS = 1200L;
+	private static final long RESUME_ACK_TIMEOUT_MS = 4000L;
 
 	private static final NioEventLoopGroup GROUP = new NioEventLoopGroup(2, r -> {
 		Thread t = new Thread(r, "connhold-bridge");
@@ -84,7 +84,6 @@ public final class LoopbackBridge {
 	private long serverBytesRecv;
 	private long unackedRecvBytes;
 	private long lastRemoteReadNanos = System.nanoTime();
-	private long lastClientSendNanos = System.nanoTime();
 	private boolean outageActive;
 	private long outageStartedNanos;
 
@@ -206,8 +205,11 @@ public final class LoopbackBridge {
 				&& (remoteCh == null || !remoteCh.isActive() || System.nanoTime() - lastRemoteReadNanos >= OFFLINE_HOLD_IDLE_NANOS);
 	}
 
-	public void updateHoldSeconds(int holdSeconds) {
-		bridgeLoop.execute(() -> this.holdMs = Math.max(31_000L, holdSeconds * 1000L));
+	public void updateSessionCallbacks(int holdSeconds, Runnable onResumed) {
+		bridgeLoop.execute(() -> {
+			this.holdMs = Math.max(31_000L, holdSeconds * 1000L);
+			this.onResumedListener = onResumed;
+		});
 	}
 
 	public void switchToFramedAndSendSyn(ClientOutboundGate gate) {
@@ -257,13 +259,13 @@ public final class LoopbackBridge {
 			writeAckFrame(remoteCh, serverBytesRecv);
 			unackedRecvBytes = 0;
 		}
-		// 若本地网络正常但超过 8s 未见任何下行数据且仍在重连窗内，尝试建立新连接做无损续传探测
+		// 若本地网络正常但超过 10s 未见任何下行数据（含服务端每秒 ACK），主动建立新连接做无损续传探测
+		// （覆盖 Android/Linux/macOS 等 TCP 不会在 19s 触发 ECONNRESET 的系统）
 		if (!localNetDead && now - lastRemoteReadNanos >= SPECULATIVE_IDLE_NANOS
-				&& now - lastClientSendNanos >= CLIENT_SEND_IDLE_NANOS
 				&& candidateCh == null && redialFuture == null) {
 			if (!outageActive) {
 				outageActive = true;
-				outageStartedNanos = now;
+				outageStartedNanos = lastRemoteReadNanos;
 			}
 			scheduleRedial(0);
 		}
@@ -346,6 +348,12 @@ public final class LoopbackBridge {
 			req.writeBytes(token, 0, 16);
 			req.writeLong(snapshotAck);
 			ch.writeAndFlush(req);
+			// 若握手后网络立刻再次黑洞导致收不到 RESUME_OK，4s 后关闭候选连接释放重拨
+			bridgeLoop.schedule(() -> {
+				if (candidateCh == ch && ch.isActive()) {
+					ch.close();
+				}
+			}, RESUME_ACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 		});
 	}
 
@@ -461,7 +469,6 @@ public final class LoopbackBridge {
 				in.release();
 				return;
 			}
-			lastClientSendNanos = System.nanoTime();
 			if (!framed) {
 				Channel r = remoteCh;
 				if (r != null && r.isActive()) {

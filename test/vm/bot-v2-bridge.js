@@ -206,9 +206,9 @@ class BotV2Bridge {
       this.remoteSock.write(encodeAckFrame(this.serverBytesRecv));
       this.unackedRecv = 0;
     }
-    if (!this.getLocalNetDead() && now - this.lastRemoteReadAt >= 8000 && now - this.lastClientSendAt >= 3000
+    if (!this.getLocalNetDead() && now - this.lastRemoteReadAt >= 10000
         && !this.candidateSock && !this.redialTimer) {
-      if (this.outageStartedAt === 0) this.outageStartedAt = now;
+      if (this.outageStartedAt === 0) this.outageStartedAt = this.lastRemoteReadAt;
       this.scheduleRedial(0);
     }
   }
@@ -253,6 +253,12 @@ class BotV2Bridge {
       this.token.copy(req, 17, 0, 16);
       req.writeBigUInt64BE(snapshotAck, 33);
       cand.write(req);
+      const ackTimeout = setTimeout(() => {
+        if (this.candidateSock === cand && !cand.destroyed) {
+          try { cand.destroy(); } catch {}
+        }
+      }, 4000);
+      cand.once('close', () => clearTimeout(ackTimeout));
     });
 
     cand.once('error', () => {
@@ -263,7 +269,7 @@ class BotV2Bridge {
       clearTimeout(connTimeout);
       if (this.candidateSock === cand) this.candidateSock = null;
       if (!this.closed && this.framed && (!this.remoteSock || this.remoteSock.destroyed
-          || Date.now() - this.lastRemoteReadAt >= 8000)) {
+          || Date.now() - this.lastRemoteReadAt >= 10000)) {
         this.scheduleRedial(1200);
       }
     });

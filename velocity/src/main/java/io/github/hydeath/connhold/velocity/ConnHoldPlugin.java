@@ -241,11 +241,18 @@ public final class ConnHoldPlugin {
             g.markHasMod();
         }
         Channel ch = VelocityInternals.playerChannel(player);
+        if (ch instanceof RelayChannel rc && rc.session() != null) {
+            rc.session().markModClient();
+        }
         if (proto >= 2 && ch instanceof RelayChannel rc && rc.session() != null) {
             HoldSession session = rc.session();
             rc.eventLoop().execute(() -> {
                 if (!player.isActive() || !rc.isActive()) {
                     return;
+                }
+                PlayerGuard g2 = guards.get(player.getUniqueId());
+                if (g2 != null) {
+                    g2.markHasMod();
                 }
                 if (session.sessionId() == 0) {
                     registry.issueCredentials(session);

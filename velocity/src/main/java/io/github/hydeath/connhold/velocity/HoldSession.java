@@ -49,6 +49,7 @@ final class HoldSession {
     private volatile Channel physical;
     private volatile ConnHoldChannelInitializer.PhysicalHandler physicalHandler;
     private volatile PlayerGuard guard;
+    private volatile boolean modClient;
     private volatile Mode mode = Mode.RAW;
 
     private long sessionId;
@@ -86,6 +87,17 @@ final class HoldSession {
         this.guard = guard;
         if (guard != null) {
             guard.attachSession(this);
+            if (modClient) {
+                guard.markHasMod();
+            }
+        }
+    }
+
+    void markModClient() {
+        this.modClient = true;
+        PlayerGuard g = this.guard;
+        if (g != null) {
+            g.markHasMod();
         }
     }
 

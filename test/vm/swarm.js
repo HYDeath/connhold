@@ -74,7 +74,7 @@ async function spawnOne(idx, withMod) {
   let host = VM_HOST;
   let port = VM_PORT;
   if (withMod) {
-    const bridge = new BotV2Bridge(VM_HOST, VM_PORT, () => !sharedExtReachable, (err) => {
+    const bridge = new BotV2Bridge(VM_HOST, VM_PORT, () => st.forceLocalDead || !sharedExtReachable, (err) => {
       if (!st.reason) st.reason = err;
     });
     st.bridge = bridge;
@@ -112,17 +112,20 @@ async function spawnOne(idx, withMod) {
       outQueue.push([pktName, params]);
       return true;
     }
-    if (st.bridge && st.bridge.isOfflineHolding()) {
+    const offline = st.bridge && st.bridge.isOfflineHolding();
+    if (offline) {
       dbgCounts[pktName] = (dbgCounts[pktName] || 0) + 1;
-      if (pktName === 'position' || pktName === 'position_look' || pktName === 'look' || pktName === 'flying') {
+    }
+    if (pktName === 'position' || pktName === 'position_look' || pktName === 'look' || pktName === 'flying') {
+      if (offline) {
         const now = Date.now();
         if (now - lastOfflineMoveAt < 500) return true;
         lastOfflineMoveAt = now;
-        pendingTickEnd = true;
-      } else if (pktName === 'tick_end' || pktName === 'client_tick_end') {
-        if (!pendingTickEnd) return true;
-        pendingTickEnd = false;
       }
+      pendingTickEnd = true;
+    } else if (pktName === 'tick_end' || pktName === 'client_tick_end') {
+      if (offline && !pendingTickEnd) return true;
+      pendingTickEnd = false;
     }
     return origWrite(pktName, params);
   };
@@ -194,7 +197,7 @@ async function spawnOne(idx, withMod) {
   const timer = setInterval(async () => {
     if (st.endedAt) { clearInterval(timer); return; }
     const idle = Date.now() - st.lastData;
-    const limit = (st.withMod && st.ack && sharedExtReachable) ? 90000 : 30000;
+    const limit = (st.withMod && st.ack && sharedExtReachable && !st.forceLocalDead) ? 90000 : 30000;
     if (idle >= limit) {
       clearInterval(timer);
       st.endedAt = ts();
@@ -311,14 +314,17 @@ function shutdownAll() {
     if (scenario === 'single_bad') {
       const victim = bots.find((b) => b.withMod && b.spawned && b.localPort > 0);
       if (!victim) throw new Error('找不到受害者端口');
-      log(`只阻断单个玩家 ${victim.name} (port=${victim.localPort}) 40s，其余人 & 443 正常`);
+      const evBefore = vmEventCount();
+      victim.forceLocalDead = true;
+      log(`模拟单个玩家 ${victim.name} (port=${victim.localPort}) 自身断网 40s，其余人 & 443 正常`);
       vmCmd(`~/mc/fault.sh drop_client_port 40 ${victim.localPort}`);
-      await wait(42000);
+      await wait(36000);
       const end = stats();
+      const evAfter = vmEventCount();
       const victimDead = !!victim.endedAt;
-      log(`victimDead=${victimDead} (${victim.endedAt} ${victim.reason}), 其他 MOD=${end.modAlive}/${end.modTotal}, 原版=${end.vanAlive}/${end.vanTotal}`);
-      vmCmd("grep -E 'ConnHold' ~/mc/velocity/console.log | tail -n 8");
-      const ok = victimDead && end.modAlive === end.modTotal - 1 && end.vanAlive === end.vanTotal;
+      log(`victimDead=${victimDead} (${victim.endedAt} ${victim.reason}), 其他 MOD=${end.modAlive}/${end.modTotal}, 原版=${end.vanAlive}/${end.vanTotal}, newEvents=${evAfter - evBefore}`);
+      vmCmd(`grep -E '${victim.name}|ConnHold' ~/mc/velocity/logs/latest.log | tail -n 8`);
+      const ok = victimDead && end.modAlive === end.modTotal - 1 && end.vanAlive === end.vanTotal && evAfter === evBefore;
       log(ok ? 'PASS single_bad' : 'FAIL single_bad');
       shutdownAll();
       process.exit(ok ? 0 : 1);

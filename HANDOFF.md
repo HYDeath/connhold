@@ -100,7 +100,12 @@
     2. `HoldSession.attachResumedPhysical` 在同 EventLoop 下 `TYPE_DATA` 可能先于 `TYPE_RESUME_OK` 发出，且 `leftover` 未等待重放帧刷出 → 同步/先行执行 `installAndAck` 并延后处理 `leftover`。
     3. `NetworkMonitor` 高延迟抖动下 `okRounds >= 3` 易提前判定恢复 → 改为 `5` 轮并在 `endEvent` / 再次断流时重置 `firstFailNanos`。
     4. `LoopbackBridge`（及 `bot-v2-bridge.js`）在超高延迟下把滞后候选连接上的 `resume_err_3` 当作致命错误误杀健康会话 → 仅在 `serverBytesRecv > resumeAtSeq` 时丢弃过期候选连接；`ClientOutboundGate` 改为在线/离线全程跟踪 `pendingTickEnd`，避免切换瞬间误丢 `minecraft:client_tick_end` 触发 `invalid_player_movement`。
-  - **已重建产物**：Velocity `connhold-velocity-0.1.0.jar`（已部署 VM）；Fabric 全部 9 版本（`1.21.1–26.4`）`BUILD SUCCESSFUL in 27s`，`26.1.2`/`26.2`/`26.3` 已刷新至 `E:\Minecraft - 服务端\ConnHold-测试\`（注：运行时实测覆盖 Fabric `26.3` 真客户端及 `1.21.4` mineflayer via ViaVersion，其余 7 个版本为编译与打包验证）。
+  - **已重建产物**：Velocity `connhold-velocity-0.1.0.jar`（`61510B`，SHA256 `dbf8340cc51f6f82fe3303f41d8e221c8174d8510e66cfd5622d2cf52af2f48b`，已部署 VM）；Fabric 全部 9 版本（`1.21.1–26.4`）`BUILD SUCCESSFUL in 1m 23s`，`26.1.2`/`26.2`/`26.3` 与 `connhold-velocity-0.1.0.jar` 已同步至 `E:\Minecraft - 服务端\ConnHold-测试\`（注：运行时实测覆盖 Fabric `26.3` 真客户端及 `1.21.4` mineflayer via ViaVersion，其余 7 个版本为编译、Mixin 字节码重映射核对与打包验证）。
+- [x] 最终全面复核与 4 项隐患修复 + 全量回归验证（在最新双端 jar 上全部通过，VM `OutOfMemoryError: 0`）：
+  - **修复**：(1) `LoopbackBridge`（及 `bot-v2-bridge.js`）移除恒为假的 `now - lastClientSendNanos >= 3s` 条件，改为 `10s` 无下行即主动续传（保障 Android FCL / Linux / macOS 不依赖 Windows 19s `ECONNRESET`），且 `outageStartedNanos` 按最后收包时间起算；(2) `candidateCh` 补充 `4s` 续传应答超时防二次黑洞卡死重拨；(3) `ConnHoldClient` 跨子服切换（`/server`）时通过 `updateSessionCallbacks` 刷新 `onResumedListener` 并确保 `connhold-gate` 在位；(4) `HoldSession` 持久化 `modClient` 标志消除 `HELLO` 早于 `ensureGuardInstalled` 导致的 `hasMod` 漏标竞态。
+  - **最新产物全量回归全部 `PASS` / `EXIT=0`**：
+    - 机器人套件：`blip1s 30 5`（`25/25`, `resumeCount=0`, `newEvents=0`）、`highlat40 30 5`（`25/25`, `resumeCount=0`, `newEvents=0`）、`single_bad 20 2`（单人断网 30s 内客户端与服务端同步断开，`newEvents=0`，其余 `17/17` MOD + `2/2` 原版正常）、`outage45 100 10`（MOD `90/90`、原版 `0/10`、RSS `452MB`）、`zombie110 50 5`（40s `45/45`、105s `0/45`、120s 熔断，0 活死人）、`extreme.js flap_multi`（`25/25`, `resumes=25→50→75`）、`extreme.js ultralat45`（`25/25`, `resumes=10`, 原版 `5/5`）。
+    - 真实 Fabric 26.3 客户端：`blip1s`（`EXIT=0`）、`highlat40`（`EXIT=0`）、`local_offline`（`30.2s` 原版断开，`EXIT=0`）、`forever`（`90.6s` 硬上限断开，0 活死人，`EXIT=0`）、`active_move_outage`（持续行走 `(5.3, -60.0, 737.4)`→`(5.3, -60.0, 873.7)`，保持 16s 后续传，`/help` 正常，`EXIT=0`）、`flap_multi`（`15s/22s/35s` 三波恢复 `/help` 正常，`EXIT=0`）。
 - [ ] 待后续：CC 优先通道队列精细化、带宽/波动分类日志、GitHub 远端与 Modrinth 发布准备
 
 ## 接手注意

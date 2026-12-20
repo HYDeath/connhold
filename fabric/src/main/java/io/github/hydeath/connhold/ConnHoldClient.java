@@ -108,14 +108,19 @@ public final class ConnHoldClient implements ClientModInitializer {
 			}
 
 			if (ack.protocolVersion() >= 2 && ack.token() != null && bridge != null) {
+				final HoldTimeoutHandler hRef = activeHandler;
 				if (bridge.isFramed()) {
-					bridge.updateHoldSeconds(hold);
+					bridge.updateSessionCallbacks(hold, hRef::onSessionResumed);
+					if (pipeline.get("packet_handler") != null && pipeline.get("connhold-gate") == null) {
+						ClientOutboundGate gate = new ClientOutboundGate(bridge);
+						gate.release();
+						pipeline.addBefore("packet_handler", "connhold-gate", gate);
+					}
 					return;
 				}
 				if (pipeline.get("packet_handler") == null) {
 					return;
 				}
-				final HoldTimeoutHandler hRef = activeHandler;
 				bridge.configureSession(ack.sessionId(), ack.token(), hold, hRef::onSessionResumed);
 				ClientOutboundGate gate = new ClientOutboundGate(bridge);
 				gate.armOnNextUpgradeReq();
